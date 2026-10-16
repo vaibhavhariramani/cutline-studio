@@ -1,0 +1,44 @@
+// Locates the bundled ffmpeg / ffprobe. In a packaged app they are unpacked from the asar archive.
+const path = require('node:path');
+const fs = require('node:fs');
+const { spawn, spawnSync } = require('node:child_process');
+
+const unpacked = (p) => p.replace(/app\.asar([\\/])/, 'app.asar.unpacked$1');
+const ffmpeg = unpacked(require('ffmpeg-static'));
+const ffprobe = unpacked(require('ffprobe-static').path);
+
+function probe(file) {
+  const r = spawnSync(ffprobe, ['-v', 'error', '-show_entries', 'stream=index,codec_type,codec_name,width,height,r_frame_rate,pix_fmt:stream_tags=alpha_mode:format=duration', '-of', 'json', file], { encoding: 'utf8', windowsHide: true });
+  if (r.status !== 0) throw new Error(`Cannot read ${path.basename(file)}: ${(r.stderr || '').trim().split('\n').pop()}`);
+  const j = JSON.parse(r.stdout);
+  const v = j.streams.find((s) => s.codec_type === 'video'), a = j.streams.find((s) => s.codec_type === 'audio');
+  const ext = path.extname(file).toLowerCase();
+  const image = ['.png', '.jpg', '.jpeg', '.webp', '.bmp', '.gif'].includes(ext);
+  const fpsOf = (s) => { const [n, d] = String(s || '0/1').split('/').map(Number); return d ? n / d : 0; };
+  return {
+    kind: image ? 'image' : v ? 'video' : 'audio',
+    duration: image ? 5 : Number(j.format?.duration || 0),
+    width: v?.width || 0, height: v?.height || 0, fps: v ? fpsOf(v.r_frame_rate) : 0,
+    hasAudio: Boolean(a), codec: v?.codec_name || a?.codec_name,
+    alpha: Boolean(v && (/(yuva|rgba|argb|bgra|ya8|gbrap)/.test(v.pix_fmt || '') || v.tags?.alpha_mode === '1' || (v.codec_name === 'prores' && /4444/.test(v.pix_fmt || '')) || v.codec_name === 'png' && ext !== '.jpg')),
+    pixFmt: v?.pix_fmt,
+  };
+}
+
+// runs ffmpeg, reporting progress (seconds of output done) from -progress
+function run(args, { onProgress, signal } = {}) {
+  return new Promise((resolve, reject) => {
+    const p = spawn(ffmpeg, ['-hide_banner', '-nostdin', '-y', '-progress', 'pipe:1', '-nostats', ...args], { windowsHide: true });
+    let err = '';
+    p.stdout.on('data', (d) => {
+      const m = /out_time_us=(\d+)/.exec(String(d));
+      if (m && onProgress) onProgress(Number(m[1]) / 1e6);
+    });
+    p.stderr.on('data', (d) => { err = (err + d).slice(-6000); });
+    if (signal) signal.addEventListener('abort', () => p.kill());
+    p.on('error', reject);
+    p.on('close', (code) => (code === 0 ? resolve() : reject(new Error(signal?.aborted ? 'cancelled' : `ffmpeg failed (${code}): ${err.trim().split('\n').slice(-6).join(' | ')}`))));
+  });
+}
+
+module.exports = { ffmpeg, ffprobe, probe, run, exists: (f) => { try { return fs.statSync(f).isFile(); } catch { return false; } } };

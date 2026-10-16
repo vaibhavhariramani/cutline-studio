@@ -1,0 +1,91 @@
+{
+  "name": "cutline-studio",
+  "productName": "Cutline Studio",
+  "version": "0.1.0",
+  "description": "A timeline video editor for Windows with a Claude chat assistant that edits for you.",
+  "main": "electron/main.cjs",
+  "author": "Vaibhav Hariramani",
+  "license": "MIT",
+  "private": true,
+  "scripts": {
+    "dev": "vite",
+    "build:renderer": "vite build",
+    "start": "vite build && electron .",
+    "dist": "vite build && electron-builder --win nsis",
+    "dev:app": "vite build && electron .",
+    "dist:signed": "vite build && electron-builder --win nsis --config.win.signtoolOptions.certificateSubjectName=\"%CSC_NAME%\""
+  },
+  "dependencies": {
+    "@anthropic-ai/sdk": "^0.135.0",
+    "ffmpeg-static": "^5.3.0",
+    "ffprobe-static": "^3.1.0"
+  },
+  "devDependencies": {
+    "@vitejs/plugin-react": "^6.1.2",
+    "electron": "^44.8.0",
+    "electron-builder": "^26.15.3",
+    "vite": "^8.3.4",
+    "react": "^19.3.1",
+    "react-dom": "^19.3.1"
+  },
+  "allowScripts": {
+    "electron@44.8.0": true
+  },
+  "homepage": "https://github.com/vaibhavhariramani/cutline-studio",
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/vaibhavhariramani/cutline-studio.git"
+  },
+  "build": {
+    "appId": "io.github.vaibhavhariramani.cutlinestudio",
+    "productName": "Cutline Studio",
+    "copyright": "Copyright (c) 2026 Vaibhav Hariramani",
+    "directories": {
+      "output": "release",
+      "buildResources": "build"
+    },
+    "files": [
+      "dist/**",
+      "electron/**",
+      "build/icon.png",
+      "package.json",
+      "!node_modules/ffprobe-static/bin/{darwin,linux}/**",
+      "!node_modules/ffprobe-static/bin/win32/ia32/**"
+    ],
+    "asarUnpack": [
+      "node_modules/ffmpeg-static/**",
+      "node_modules/ffprobe-static/**"
+    ],
+    "win": {
+      "target": [
+        {
+          "target": "nsis",
+          "arch": [
+            "x64"
+          ]
+        }
+      ],
+      "icon": "build/icon.ico",
+      "artifactName": "Cutline-Studio-Setup-${version}.${ext}"
+    },
+    "nsis": {
+      "oneClick": false,
+      "perMachine": false,
+      "allowToChangeInstallationDirectory": true,
+      "createDesktopShortcut": true,
+      "createStartMenuShortcut": true,
+      "shortcutName": "Cutline Studio",
+      "license": "LICENSE",
+      "installerIcon": "build/icon.ico",
+      "uninstallerIcon": "build/icon.ico"
+    },
+    "fileAssociations": [
+      {
+        "ext": "cutline",
+        "name": "Cutline project",
+        "description": "Cutline Studio project",
+        "icon": "build/icon.ico"
+      }
+    ]
+  }
+}

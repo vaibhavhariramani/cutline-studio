@@ -1,0 +1,131 @@
+// Properties of the selected clip. Each animatable property has a diamond: hollow = no keyframe
+// at the playhead (click to add one with the current value), filled = there is one (click to
+// remove it). Changing a value on a property that has keyframes sets a keyframe at the playhead.
+import { useState } from 'react';
+import { editor, clock, commit } from '../store.js';
+import * as TL from '../shared/timeline.js';
+import { seek } from '../playback.js';
+import { round } from '../lib/format.js';
+
+const PROP_LABEL = { x: 'Position X', y: 'Position Y', scale: 'Scale', rotation: 'Rotation', opacity: 'Opacity' };
+const STEP = { x: 1, y: 1, scale: 0.01, rotation: 1, opacity: 0.01 };
+
+function Num({ value, onChange, step = 0.01, min, max, suffix }) {
+  const [draft, setDraft] = useState(null);
+  return (
+    <span className="num">
+      <input type="number" step={step} min={min} max={max} value={draft ?? round(value, 3)} onChange={(e) => setDraft(e.target.value)}
+        onBlur={() => { if (draft !== null && draft !== '' && Number.isFinite(Number(draft))) onChange(Number(draft)); setDraft(null); }}
+        onKeyDown={(e) => { if (e.key === 'Enter') e.currentTarget.blur(); if (e.key === 'Escape') { setDraft(null); e.currentTarget.blur(); } e.stopPropagation(); }} />
+      {suffix && <i>{suffix}</i>}
+    </span>
+  );
+}
+
+export default function Inspector() {
+  const project = editor.use((s) => s.project);
+  const id = editor.use((s) => s.selection);
+  const t = clock.use((s) => s.t);
+  const c = project.clips.find((x) => x.id === id);
+  if (!c) return <div className="inspector empty"><p>Select a clip on the timeline or in the preview to edit it.</p><p className="dim small">Tips: drag in the preview to move, drag the corner to scale, scroll to zoom. Add keyframes with the ◇ buttons to animate.</p></div>;
+
+  const fps = project.settings.fps;
+  const m = c.mediaId ? TL.mediaOf(project, c.mediaId) : null;
+  const tl = TL.snap(t - c.start, fps);
+  const inside = tl >= 0 && tl <= TL.clipDuration(c);
+  const upd = (patch) => commit(TL.updateClip(project, c.id, patch));
+  const setVal = (prop, v) => {
+    if (c.keyframes?.[prop]?.length && inside) commit(TL.updateClip(project, c.id, TL.setKeyframe(c, prop, tl, v)));
+    else if (prop === 'opacity') upd({ opacity: v });
+    else upd({ transform: { [prop]: v } });
+  };
+  const kfAt = (prop) => (c.keyframes?.[prop] || []).find((k) => Math.abs(k.t - tl) < 0.5 / fps);
+  const toggleKf = (prop) => {
+    if (!inside) return;
+    const k = kfAt(prop);
+    commit(TL.updateClip(project, c.id, k ? TL.removeKeyframe(c, prop, k.t) : TL.setKeyframe(c, prop, tl, TL.valueAt(c, prop, tl))));
+  };
+  const allKf = [...new Set(Object.values(c.keyframes || {}).flat().map((k) => k.t))].sort((a, b) => a - b);
+  const jump = (dir) => { const k = dir > 0 ? allKf.find((x) => x > tl + 1e-3) : [...allKf].reverse().find((x) => x < tl - 1e-3); if (k != null) seek(c.start + k); };
+  const setEase = (ease) => {
+    let next = c;
+    for (const prop of Object.keys(c.keyframes || {})) { const k = kfAt(prop); if (k) next = TL.setKeyframe(next, prop, k.t, k.v, ease); }
+    commit(TL.updateClip(project, c.id, next));
+  };
+  const easeHere = Object.keys(c.keyframes || {}).map(kfAt).find(Boolean)?.ease || 'linear';
+  const txt = c.text;
+  const setText = (patch) => upd({ text: { ...txt, ...patch }, ...(patch.content !== undefined ? { label: patch.content.replace(/\*/g, '').slice(0, 40) } : {}) });
+  const dur = TL.clipDuration(c);
+
+  return (
+    <div className="inspector">
+      <div className="insp-head">
+        <span className={`badge b-${c.kind}`}>{c.kind}</span>
+        <input className="name" value={c.label || ''} placeholder={m?.name || 'Clip'} onChange={(e) => upd({ label: e.target.value })} onKeyDown={(e) => e.stopPropagation()} />
+      </div>
+      {m && <div className="dim small path" title={m.path}>{m.name}{m.missing ? ' — MISSING' : ''}{m.proxy ? '' : m.kind === 'video' ? ' · preview copy pending' : ''}</div>}
+
+      <section>
+        <h4>Timing</h4>
+        <label>Start <Num value={c.start} step={1 / fps} onChange={(v) => !TL.overlaps(project, c.trackId, v, v + dur, c.id) && upd({ start: Math.max(0, TL.snap(v, fps)) })} suffix="s" /></label>
+        <label>Duration <Num value={dur} step={1 / fps} onChange={(v) => v > 0 && !TL.overlaps(project, c.trackId, c.start, c.start + v, c.id) && upd({ out: c.in + v * (c.speed || 1) })} suffix="s" /></label>
+        {m && m.kind !== 'image' && <label>Source in <Num value={c.in} step={1 / fps} onChange={(v) => upd({ in: Math.max(0, Math.min(v, c.out - 0.05)) })} suffix="s" /></label>}
+        {m && m.kind !== 'image' && <label>Speed <Num value={c.speed || 1} step={0.05} min={0.25} max={4} onChange={(v) => upd({ speed: Math.max(0.25, Math.min(4, v)) })} suffix="×" /></label>}
+        <label>Fade in <Num value={c.fadeIn || 0} step={0.05} onChange={(v) => upd({ fadeIn: Math.max(0, v) })} suffix="s" /></label>
+        <label>Fade out <Num value={c.fadeOut || 0} step={0.05} onChange={(v) => upd({ fadeOut: Math.max(0, v) })} suffix="s" /></label>
+        {(c.kind === 'audio' || m?.hasAudio) && <label>Volume <input type="range" min="0" max="2" step="0.01" value={c.volume ?? 1} onChange={(e) => upd({ volume: Number(e.target.value) })} /> <span className="small">{Math.round((c.volume ?? 1) * 100)}%</span></label>}
+      </section>
+
+      {c.kind !== 'audio' && (
+        <section>
+          <h4>Transform <span className="grow" />
+            <button className="tiny" title="Previous keyframe" onClick={() => jump(-1)}>◀◆</button>
+            <button className="tiny" title="Next keyframe" onClick={() => jump(1)}>◆▶</button>
+          </h4>
+          {!inside && <div className="dim small">Move the playhead over this clip to set keyframes.</div>}
+          {TL.PROPS.map((prop) => {
+            const animated = Boolean(c.keyframes?.[prop]?.length);
+            return (
+              <label key={prop} className={animated ? 'animated' : ''}>
+                {PROP_LABEL[prop]}
+                <Num value={TL.valueAt(c, prop, Math.max(0, Math.min(dur, tl)))} step={STEP[prop]} onChange={(v) => setVal(prop, v)} suffix={prop === 'rotation' ? '°' : prop === 'scale' ? '×' : prop === 'opacity' ? '' : 'px'} />
+                <button className={`kfbtn${kfAt(prop) ? ' on' : ''}`} disabled={!inside} title={kfAt(prop) ? 'Remove keyframe here' : 'Add keyframe here'} onClick={() => toggleKf(prop)}>{kfAt(prop) ? '◆' : '◇'}</button>
+              </label>
+            );
+          })}
+          {allKf.length > 0 && (
+            <label>Easing at playhead
+              <select value={easeHere} onChange={(e) => setEase(e.target.value)} disabled={!Object.keys(c.keyframes || {}).some((p) => kfAt(p))}>
+                <option value="linear">Linear</option><option value="ease">Smooth</option><option value="hold">Hold (jump)</option>
+              </select>
+            </label>
+          )}
+          <div className="row-btns">
+            <button onClick={() => upd({ transform: { x: 0, y: 0, scale: 1, rotation: 0 }, opacity: 1, keyframes: {} })}>Reset transform</button>
+            {allKf.length > 0 && <span className="dim small">{allKf.length} keyframe time(s)</span>}
+          </div>
+        </section>
+      )}
+
+      {txt && (
+        <section>
+          <h4>Text</h4>
+          <textarea rows={3} value={txt.content} onChange={(e) => setText({ content: e.target.value })} onKeyDown={(e) => e.stopPropagation()} />
+          <div className="dim small">Wrap a word in *asterisks* to highlight it.</div>
+          <label>Style <select value={txt.preset || 'plain'} onChange={(e) => { const d = TL.textDefaults(e.target.value); setText({ ...d, content: txt.content }); }}>
+            <option value="title">Title</option><option value="caption">Caption</option><option value="lower">Lower third</option><option value="plain">Plain</option></select></label>
+          <label>Size <Num value={txt.size} step={1} onChange={(v) => setText({ size: Math.max(6, v) })} /></label>
+          <label>Weight <select value={txt.weight} onChange={(e) => setText({ weight: Number(e.target.value) })}>{[400, 600, 700, 800, 900].map((w) => <option key={w} value={w}>{w}</option>)}</select></label>
+          <label>Font <input value={txt.font} onChange={(e) => setText({ font: e.target.value })} onKeyDown={(e) => e.stopPropagation()} /></label>
+          <label>Colour <input type="color" value={txt.color} onChange={(e) => setText({ color: e.target.value })} /> Accent <input type="color" value={txt.accent || '#FCA311'} onChange={(e) => setText({ accent: e.target.value })} /></label>
+          <label>Outline <input type="checkbox" checked={Boolean(txt.stroke)} onChange={(e) => setText({ stroke: e.target.checked ? '#000000' : null, strokeWidth: e.target.checked ? 6 : 0 })} />
+            {txt.stroke && <><input type="color" value={txt.stroke} onChange={(e) => setText({ stroke: e.target.value })} /><Num value={txt.strokeWidth} step={1} onChange={(v) => setText({ strokeWidth: Math.max(0, v) })} /></>}</label>
+          <label>Box <input type="checkbox" checked={Boolean(txt.bg)} onChange={(e) => setText({ bg: e.target.checked ? '#14213D' : null })} />{txt.bg && <input type="color" value={txt.bg} onChange={(e) => setText({ bg: e.target.value })} />}</label>
+          <label>Shadow <input type="checkbox" checked={Boolean(txt.shadow)} onChange={(e) => setText({ shadow: e.target.checked })} /></label>
+          <label>Align <select value={txt.align || 'center'} onChange={(e) => setText({ align: e.target.value })}><option value="left">Left</option><option value="center">Centre</option><option value="right">Right</option></select></label>
+          <label>Max width <Num value={txt.maxWidth || 0.85} step={0.05} onChange={(v) => setText({ maxWidth: Math.max(0.1, Math.min(1, v)) })} suffix="of width" /></label>
+        </section>
+      )}
+    </div>
+  );
+}

@@ -1,0 +1,254 @@
+// Cutline Studio: the main process. Owns the window, files, ffmpeg, settings and the Claude key;
+// the editor page asks for everything through the narrow API in preload.cjs.
+const path = require('node:path');
+const fs = require('node:fs');
+const { app, BrowserWindow, ipcMain, dialog, protocol, shell, Menu } = require('electron');
+const store = require('./store.cjs');
+const { mediaEntry, ProxyQueue } = require('./media.cjs');
+const { importPipeline } = require('./import-pipeline.cjs');
+const { exportProject } = require('./export.cjs');
+const { Agent, MODELS } = require('./agent.cjs');
+const { scan } = require('./scan.cjs');
+
+const DEV_URL = process.env.CUTLINE_DEV_URL; // set by `npm run dev:app` to load Vite's dev server
+let win = null;
+const send = (ch, payload) => { if (win && !win.isDestroyed()) win.webContents.send(ch, payload); };
+const proxies = new ProxyQueue(send);
+let ids = 0;
+const idGen = { next: (p) => `${p}_${Date.now().toString(36)}${(ids++).toString(36)}` };
+
+// ── local media for the page: cutline-media://f/<encoded absolute path>, with byte ranges so video can seek ──
+protocol.registerSchemesAsPrivileged([{ scheme: 'cutline-media', privileges: { standard: true, secure: true, supportFetchAPI: true, stream: true, corsEnabled: true, bypassCSP: true } }]);
+const MIME = { '.mp4': 'video/mp4', '.m4v': 'video/mp4', '.webm': 'video/webm', '.mov': 'video/quicktime', '.mkv': 'video/x-matroska', '.wav': 'audio/wav', '.mp3': 'audio/mpeg', '.m4a': 'audio/mp4', '.aac': 'audio/aac', '.ogg': 'audio/ogg', '.opus': 'audio/ogg', '.flac': 'audio/flac', '.png': 'image/png', '.jpg': 'image/jpeg', '.jpeg': 'image/jpeg', '.webp': 'image/webp', '.gif': 'image/gif', '.bmp': 'image/bmp' };
+function serveMedia(request) {
+  const u = new URL(request.url);
+  const file = decodeURIComponent(u.pathname.replace(/^\//, ''));
+  let st;
+  try { st = fs.statSync(file); } catch { return new Response('not found', { status: 404 }); }
+  const type = MIME[path.extname(file).toLowerCase()] || 'application/octet-stream';
+  const headers = { 'Content-Type': type, 'Accept-Ranges': 'bytes', 'Access-Control-Allow-Origin': '*', 'Cache-Control': 'no-cache' };
+  const range = /bytes=(\d*)-(\d*)/.exec(request.headers.get('range') || '');
+  if (range) {
+    const start = range[1] ? Number(range[1]) : 0;
+    const end = range[2] ? Math.min(Number(range[2]), st.size - 1) : st.size - 1;
+    if (start >= st.size) return new Response(null, { status: 416, headers: { ...headers, 'Content-Range': `bytes */${st.size}` } });
+    const body = require('node:stream').Readable.toWeb(fs.createReadStream(file, { start, end }));
+    return new Response(body, { status: 206, headers: { ...headers, 'Content-Range': `bytes ${start}-${end}/${st.size}`, 'Content-Length': String(end - start + 1) } });
+  }
+  return new Response(require('node:stream').Readable.toWeb(fs.createReadStream(file)), { status: 200, headers: { ...headers, 'Content-Length': String(st.size) } });
+}
+
+// ── project files ──
+const cacheDirFor = (projectPath) => path.join(path.dirname(projectPath), path.basename(projectPath, '.cutline') + '.cutline-cache');
+function readProject(p) {
+  const project = JSON.parse(fs.readFileSync(p, 'utf8'));
+  // media that moved or vanished is reported, not dropped
+  for (const m of project.media) m.missing = !fs.existsSync(m.path);
+  return project;
+}
+function writeProject(p, project) {
+  const tmp = p + '.tmp';
+  fs.writeFileSync(tmp, JSON.stringify(project));
+  fs.renameSync(tmp, p);
+}
+
+function createWindow() {
+  const s = store.read();
+  const b = s.bounds || { width: 1500, height: 900 };
+  win = new BrowserWindow({
+    ...b, minWidth: 1100, minHeight: 680, backgroundColor: '#15171c', title: 'Cutline Studio', show: false,
+    icon: path.join(__dirname, '..', 'build', 'icon.png'),
+    webPreferences: { preload: path.join(__dirname, 'preload.cjs'), contextIsolation: true, nodeIntegration: false, sandbox: true, backgroundThrottling: false },
+  });
+  if (s.maximized) win.maximize();
+  win.once('ready-to-show', () => win.show());
+  const saveBounds = () => { if (!win.isDestroyed()) store.write({ bounds: win.isMaximized() ? s.bounds : win.getBounds(), maximized: win.isMaximized() }); };
+  win.on('resize', saveBounds); win.on('move', saveBounds);
+  win.on('close', (e) => {
+    if (win.__closingOk) return;
+    e.preventDefault();
+    send('app:before-close'); // the page saves, then calls app:close-ok
+    setTimeout(() => { if (!win.isDestroyed()) { win.__closingOk = true; win.close(); } }, 3000);
+  });
+  win.webContents.setWindowOpenHandler(({ url }) => { if (/^https?:/.test(url)) shell.openExternal(url); return { action: 'deny' }; });
+  if (DEV_URL) win.loadURL(DEV_URL); else win.loadFile(path.join(__dirname, '..', 'dist', 'index.html'));
+  Menu.setApplicationMenu(Menu.buildFromTemplate([
+    { label: 'File', submenu: [
+      { label: 'Home', accelerator: 'CmdOrCtrl+H', click: () => send('menu', 'home') },
+      { label: 'New project…', accelerator: 'CmdOrCtrl+N', click: () => send('menu', 'new') },
+      { label: 'Open project…', accelerator: 'CmdOrCtrl+O', click: () => send('menu', 'open') },
+      { label: 'Import talking-head project…', click: () => send('menu', 'import-pipeline') },
+      { label: 'Import media…', accelerator: 'CmdOrCtrl+I', click: () => send('menu', 'import-media') },
+      { type: 'separator' },
+      { label: 'Save', accelerator: 'CmdOrCtrl+S', click: () => send('menu', 'save') },
+      { label: 'Export video…', accelerator: 'CmdOrCtrl+E', click: () => send('menu', 'export') },
+      { type: 'separator' }, { role: 'quit' },
+    ] },
+    { label: 'Edit', submenu: [
+      { label: 'Undo', accelerator: 'CmdOrCtrl+Z', click: () => send('menu', 'undo') },
+      { label: 'Redo', accelerator: 'CmdOrCtrl+Shift+Z', click: () => send('menu', 'redo') },
+      { type: 'separator' }, { role: 'cut' }, { role: 'copy' }, { role: 'paste' }, { role: 'selectAll' },
+    ] },
+    { label: 'View', submenu: [{ role: 'reload' }, { role: 'toggleDevTools' }, { type: 'separator' }, { role: 'resetZoom' }, { role: 'zoomIn' }, { role: 'zoomOut' }, { role: 'togglefullscreen' }] },
+    { label: 'Help', submenu: [
+      { label: 'Settings and Claude API key…', click: () => send('menu', 'settings') },
+      { label: 'Keyboard shortcuts', click: () => send('menu', 'shortcuts') },
+      { label: 'Project page', click: () => shell.openExternal('https://github.com/vaibhavhariramani/cutline-studio') },
+    ] },
+  ]));
+}
+
+// ── the assistant: tool calls are carried out by the page ──
+const agent = new Agent({ getKey: store.getApiKey, getSettings: () => ({ model: store.read().model, effort: store.read().effort }) });
+const pendingTools = new Map();
+let toolSeq = 0;
+function callTool(name, input) {
+  return new Promise((resolve, reject) => {
+    const id = ++toolSeq;
+    pendingTools.set(id, { resolve, reject });
+    send('agent:tool-call', { id, name, input });
+    setTimeout(() => { if (pendingTools.has(id)) { pendingTools.delete(id); reject(new Error('the editor did not answer in time')); } }, 60000);
+  });
+}
+
+function registerIpc() {
+  ipcMain.handle('app:info', () => ({ version: app.getVersion(), models: MODELS, platform: process.platform }));
+  ipcMain.on('app:close-ok', () => { if (win) { win.__closingOk = true; win.close(); } });
+  ipcMain.handle('settings:get', () => store.publicSettings());
+  ipcMain.handle('settings:set', (_, patch) => { const allowed = {}; if (MODELS[patch.model]) allowed.model = patch.model; if (['low', 'medium', 'high', 'xhigh', 'max'].includes(patch.effort)) allowed.effort = patch.effort; store.write(allowed); return store.publicSettings(); });
+  ipcMain.handle('apikey:set', (_, key) => { const k = String(key || '').trim(); if (k && !/^sk-ant-/.test(k)) throw new Error('That does not look like an Anthropic API key (they start with sk-ant-).'); store.setApiKey(k || null); return store.publicSettings(); });
+
+  ipcMain.handle('project:last', () => {
+    const p = store.read().lastProject;
+    if (!p || !fs.existsSync(p)) return null;
+    try { return { path: p, project: readProject(p) }; } catch { return null; }
+  });
+  ipcMain.handle('project:open', async (_, p) => {
+    if (!p) {
+      const r = await dialog.showOpenDialog(win, { title: 'Open project', filters: [{ name: 'Cutline project', extensions: ['cutline'] }], properties: ['openFile'] });
+      if (r.canceled) return null;
+      p = r.filePaths[0];
+    }
+    const project = readProject(p);
+    store.addRecent(p);
+    proxies.add(project.media.filter((m) => !m.missing && !(m.proxy && fs.existsSync(m.proxy))), cacheDirFor(p));
+    return { path: p, project };
+  });
+  ipcMain.handle('project:choose-path', async (_, name) => {
+    const r = await dialog.showSaveDialog(win, { title: 'Save project as', defaultPath: `${name || 'Untitled'}.cutline`, filters: [{ name: 'Cutline project', extensions: ['cutline'] }] });
+    return r.canceled ? null : r.filePath;
+  });
+  ipcMain.handle('project:save', (_, p, project) => { writeProject(p, project); store.addRecent(p); return true; });
+  ipcMain.handle('recent:list', () => store.read().recent.filter((p) => fs.existsSync(p)));
+  // a picture for the home page: the editor saves the composed frame; failing that, a frame of the main video
+  ipcMain.handle('project:thumb', (_, p, b64) => { const d = cacheDirFor(p); fs.mkdirSync(d, { recursive: true }); fs.writeFileSync(path.join(d, 'thumb.jpg'), Buffer.from(b64, 'base64')); return true; });
+  async function thumbFor(p, j) {
+    const f = path.join(cacheDirFor(p), 'thumb.jpg');
+    if (fs.existsSync(f)) return f;
+    const vt = new Set((j.tracks || []).filter((t) => t.kind === 'video').map((t) => t.id));
+    const c = (j.clips || []).filter((x) => vt.has(x.trackId) && x.mediaId).sort((a, b) => a.start - b.start)[0];
+    const m2 = c && j.media.find((x) => x.id === c.mediaId);
+    const src = m2 && [m2.proxy, m2.path].find((x) => x && fs.existsSync(x));
+    if (!src) return null;
+    fs.mkdirSync(path.dirname(f), { recursive: true });
+    const t = c.in + Math.min(3, Math.max(0, (c.out - c.in) / 4));
+    const r = require('node:child_process').spawnSync(require('./tools.cjs').ffmpeg, ['-hide_banner', '-loglevel', 'error', '-y', '-ss', String(t), '-i', src, '-frames:v', '1', '-vf', 'scale=480:-2', '-q:v', '4', f], { windowsHide: true });
+    return r.status === 0 && fs.existsSync(f) ? f : null;
+  }
+  ipcMain.handle('recent:info', async () => Promise.all(store.read().recent.map(async (p) => {
+    try {
+      const st = fs.statSync(p), j = JSON.parse(fs.readFileSync(p, 'utf8'));
+      const thumb = await thumbFor(p, j);
+      return { path: p, name: j.name || path.basename(p, '.cutline'), modified: st.mtimeMs, clips: j.clips?.length || 0, duration: (j.clips || []).reduce((d, c) => Math.max(d, c.start + (c.out - c.in) / (c.speed || 1)), 0), size: j.settings ? `${j.settings.width}×${j.settings.height}` : '', thumb, thumbAt: thumb ? fs.statSync(thumb).mtimeMs : 0 };
+    } catch { return { path: p, name: path.basename(p, '.cutline'), missing: true }; }
+  })));
+  ipcMain.handle('recent:forget', (_, p) => { store.write({ recent: store.read().recent.filter((x) => x !== p) }); return true; });
+  let scanAbort = null;
+  ipcMain.handle('scan:last', () => store.read().scan || null);
+  ipcMain.handle('scan:start', async () => {
+    if (scanAbort) return null;
+    scanAbort = new AbortController();
+    try {
+      const r = await scan({ signal: scanAbort.signal, onProgress: (p) => send('scan:progress', p) });
+      if (!r.cancelled) store.write({ scan: r });
+      return r;
+    } finally { scanAbort = null; }
+  });
+  ipcMain.handle('scan:cancel', () => scanAbort?.abort());
+
+  ipcMain.handle('media:import', async (_, projectPath, paths) => {
+    if (!paths) {
+      const r = await dialog.showOpenDialog(win, { title: 'Import media', properties: ['openFile', 'multiSelections'], filters: [{ name: 'Media', extensions: ['mp4', 'mov', 'mkv', 'm4v', 'webm', 'wav', 'mp3', 'm4a', 'aac', 'ogg', 'flac', 'png', 'jpg', 'jpeg', 'webp', 'gif'] }] });
+      if (r.canceled) return [];
+      paths = r.filePaths;
+    }
+    const out = [], errors = [];
+    for (const f of paths) { try { out.push(mediaEntry(f, idGen.next('m'))); } catch (e) { errors.push(e.message); } }
+    if (projectPath) proxies.add(out, cacheDirFor(projectPath));
+    return { media: out, errors };
+  });
+  ipcMain.handle('media:proxies', (_, projectPath, media) => { proxies.add(media.filter((m) => fs.existsSync(m.path)), cacheDirFor(projectPath)); return true; });
+
+  ipcMain.handle('pipeline:import', async (_, given) => {
+    let dir = given;
+    if (!dir) {
+      const r = await dialog.showOpenDialog(win, { title: 'Choose the folder of a talking-head-editor project', properties: ['openDirectory'] });
+      if (r.canceled) return null;
+      dir = r.filePaths[0];
+    }
+    send('busy', { text: 'Reading the project…' });
+    try {
+      const { project, report } = await importPipeline(dir, { ids: idGen });
+      let p = path.join(dir, `${path.basename(dir).replace(/[^\w .()-]+/g, '').trim() || 'project'}.cutline`);
+      for (let i = 2; fs.existsSync(p); i++) p = path.join(dir, `${path.basename(dir).replace(/[^\w .()-]+/g, '').trim() || 'project'} ${i}.cutline`);
+      writeProject(p, project);
+      store.addRecent(p);
+      proxies.add(project.media, cacheDirFor(p));
+      return { path: p, project, report };
+    } finally { send('busy', null); }
+  });
+
+  let exportAbort = null;
+  ipcMain.handle('export:choose', async (_, name) => {
+    const r = await dialog.showSaveDialog(win, { title: 'Export video', defaultPath: `${name || 'video'}.mp4`, filters: [{ name: 'MP4 video', extensions: ['mp4'] }] });
+    return r.canceled ? null : r.filePath;
+  });
+  ipcMain.handle('export:start', async (_, { project, projectPath, texts, out, opts }) => {
+    exportAbort = new AbortController();
+    const dir = path.join(cacheDirFor(projectPath), 'text');
+    fs.mkdirSync(dir, { recursive: true });
+    const textImages = {};
+    for (const [id, t] of Object.entries(texts || {})) {
+      const f = path.join(dir, `${id}.png`);
+      fs.writeFileSync(f, Buffer.from(t.data.replace(/^data:image\/png;base64,/, ''), 'base64'));
+      textImages[id] = { path: f, width: t.width, height: t.height };
+    }
+    try {
+      const r = await exportProject({ project, textImages, out, opts: { ...opts, tempDir: cacheDirFor(projectPath) }, signal: exportAbort.signal, onProgress: (p) => send('export:progress', p) });
+      return r;
+    } finally { exportAbort = null; }
+  });
+  ipcMain.handle('export:cancel', () => exportAbort?.abort());
+  ipcMain.handle('shell:reveal', (_, f) => shell.showItemInFolder(f));
+  ipcMain.handle('shell:open', (_, f) => shell.openPath(f));
+
+  ipcMain.handle('agent:send', async (_, { history, text }) => agent.send({ history, text, emit: (e) => send('agent:event', e), callTool }));
+  ipcMain.handle('agent:stop', () => agent.stop());
+  ipcMain.on('agent:tool-result', (_, { id, result, error }) => {
+    const p = pendingTools.get(id);
+    if (!p) return;
+    pendingTools.delete(id);
+    if (error) p.reject(new Error(error)); else p.resolve(result);
+  });
+}
+
+if (!app.requestSingleInstanceLock()) app.quit();
+else {
+  app.on('second-instance', () => { if (win) { if (win.isMinimized()) win.restore(); win.focus(); } });
+  app.whenReady().then(() => {
+    protocol.handle('cutline-media', serveMedia);
+    registerIpc();
+    createWindow();
+  });
+  app.on('window-all-closed', () => app.quit());
+}

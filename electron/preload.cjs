@@ -1,0 +1,39 @@
+// The only bridge between the editor page and the system. Everything is an explicit call.
+const { contextBridge, ipcRenderer } = require('electron');
+
+const on = (ch, fn) => { const h = (_, payload) => fn(payload); ipcRenderer.on(ch, h); return () => ipcRenderer.removeListener(ch, h); };
+
+contextBridge.exposeInMainWorld('cutline', {
+  info: () => ipcRenderer.invoke('app:info'),
+  closeOk: () => ipcRenderer.send('app:close-ok'),
+  settings: { get: () => ipcRenderer.invoke('settings:get'), set: (p) => ipcRenderer.invoke('settings:set', p), setKey: (k) => ipcRenderer.invoke('apikey:set', k) },
+  project: {
+    last: () => ipcRenderer.invoke('project:last'),
+    open: (p) => ipcRenderer.invoke('project:open', p),
+    choosePath: (name) => ipcRenderer.invoke('project:choose-path', name),
+    save: (p, project) => ipcRenderer.invoke('project:save', p, project),
+    recent: () => ipcRenderer.invoke('recent:list'),
+    recentInfo: () => ipcRenderer.invoke('recent:info'),
+    forget: (p) => ipcRenderer.invoke('recent:forget', p),
+    thumb: (p, b64) => ipcRenderer.invoke('project:thumb', p, b64),
+    importPipeline: (dir) => ipcRenderer.invoke('pipeline:import', dir),
+  },
+  media: {
+    import: (projectPath, paths) => ipcRenderer.invoke('media:import', projectPath, paths),
+    makeProxies: (projectPath, media) => ipcRenderer.invoke('media:proxies', projectPath, media),
+    url: (file) => 'cutline-media://f/' + encodeURIComponent(file),
+  },
+  exporter: {
+    choose: (name) => ipcRenderer.invoke('export:choose', name),
+    start: (job) => ipcRenderer.invoke('export:start', job),
+    cancel: () => ipcRenderer.invoke('export:cancel'),
+  },
+  scan: { last: () => ipcRenderer.invoke('scan:last'), start: () => ipcRenderer.invoke('scan:start'), cancel: () => ipcRenderer.invoke('scan:cancel') },
+  shell: { reveal: (f) => ipcRenderer.invoke('shell:reveal', f), open: (f) => ipcRenderer.invoke('shell:open', f) },
+  agent: {
+    send: (history, text) => ipcRenderer.invoke('agent:send', { history, text }),
+    stop: () => ipcRenderer.invoke('agent:stop'),
+    toolResult: (id, result, error) => ipcRenderer.send('agent:tool-result', { id, result, error }),
+  },
+  on,
+});

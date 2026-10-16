@@ -1,0 +1,12 @@
+import { createRoot } from 'react-dom/client';
+import App from './App.jsx';
+import * as actions from './actions.js';
+import * as store from './store.js';
+import * as playback from './playback.js';
+import { runTool } from './agentTools.js';
+import './styles.css';
+
+// handles for automated tests and for poking at the editor from the developer tools
+window.__cutline = { actions, store, playback, runTool };
+
+createRoot(document.getElementById('root')).render(<App />);

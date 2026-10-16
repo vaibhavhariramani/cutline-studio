@@ -1,0 +1,133 @@
+// The home page: start something new, pick up recent work, or find AI-assisted projects that
+// already exist on this computer (Cutline projects, talking-head pipeline projects that can be
+// imported, Hyperframes projects and folders worked on with Claude Code).
+import { useEffect, useMemo, useState } from 'react';
+import { toast } from '../store.js';
+import { newProject, openProject, importPipeline, setProject } from '../actions.js';
+import { short } from '../lib/format.js';
+
+const api = window.cutline;
+const when = (ms) => {
+  if (!ms) return '';
+  const d = (Date.now() - ms) / 86400000;
+  if (d < 1 / 24) return 'just now';
+  if (d < 1) return `${Math.round(d * 24)} h ago`;
+  if (d < 30) return `${Math.round(d)} day${Math.round(d) === 1 ? '' : 's'} ago`;
+  return new Date(ms).toLocaleDateString();
+};
+const GROUPS = [
+  ['cutline', 'Cutline projects', 'Open in the editor'],
+  ['pipeline', 'Talking-head projects', 'Made with the talking-head-editor pipeline: import them as an editable timeline'],
+  ['hyperframes', 'Hyperframes projects', 'Motion-graphics projects'],
+  ['claude', 'Claude Code workspaces', 'Folders you have worked on with Claude Code'],
+];
+
+export default function Home({ openSettings }) {
+  const [recent, setRecent] = useState(null);
+  const [scan, setScan] = useState(null);
+  const [progress, setProgress] = useState(null);
+  const [filter, setFilter] = useState('');
+  const [tab, setTab] = useState('recent');
+
+  const loadRecent = () => api.project.recentInfo().then(setRecent);
+  useEffect(() => { loadRecent(); api.scan.last().then(setScan); }, []);
+  useEffect(() => api.on('scan:progress', setProgress), []);
+
+  async function runScan() {
+    setTab('scan');
+    setProgress({ dirs: 0, found: 0 });
+    try { const r = await api.scan.start(); if (r && !r.cancelled) setScan(r); } catch (e) { toast(String(e.message || e), 'error'); }
+    setProgress(null);
+  }
+  async function importFolder(dir) {
+    try { const r = await api.project.importPipeline(dir); if (r) setProject(r, r.report); } catch (e) { toast(String(e.message || e).replace(/^Error invoking remote method '[^']+': (Error: )?/, ''), 'error'); }
+  }
+  const items = useMemo(() => (scan?.items || []).filter((x) => !filter || `${x.name} ${x.path}`.toLowerCase().includes(filter.toLowerCase())), [scan, filter]);
+  const cutlineIn = (dir) => (scan?.items || []).find((x) => x.type === 'cutline' && x.path.toLowerCase().startsWith(dir.toLowerCase() + '\\'));
+
+  return (
+    <div className="home">
+      <aside className="home-nav">
+        <div className="home-logo">✂ Cutline Studio</div>
+        <button className={tab === 'recent' ? 'on' : ''} onClick={() => setTab('recent')}>🕘 Recent work</button>
+        <button className={tab === 'scan' ? 'on' : ''} onClick={() => setTab('scan')}>🔎 Projects on this computer {scan?.items ? <span className="count-pill">{scan.items.length}</span> : null}</button>
+        <div className="grow" />
+        <button onClick={openSettings}>⚙ Settings &amp; API key</button>
+      </aside>
+      <main className="home-main">
+        <div className="home-actions">
+          <button className="primary big" onClick={newProject}>＋ New project</button>
+          <button className="big" onClick={() => openProject()}>Open project…</button>
+          <button className="big" onClick={() => importPipeline()}>Import talking-head project…</button>
+        </div>
+
+        {tab === 'recent' && (
+          <section>
+            <h2>Recent work</h2>
+            {recent === null ? <p className="dim">Loading…</p> : !recent.length ? <p className="dim">Nothing yet. Start a new project, or look for projects already on this computer.</p> : (
+              <div className="cards">
+                {recent.map((r) => (
+                  <div key={r.path} className={`card${r.missing ? ' missing' : ''}`}>
+                    <div className="thumb" onClick={() => !r.missing && openProject(r.path)}>{r.thumb ? <img src={`${api.media.url(r.thumb)}?v=${Math.round(r.thumbAt)}`} alt="" /> : <span>{r.missing ? 'Missing' : 'No preview yet'}</span>}</div>
+                    <div className="card-title" title={r.path}>{r.name}</div>
+                    <div className="dim small path-line" title={r.path}>{r.path}</div>
+                    <div className="small">{r.missing ? 'File not found' : `${when(r.modified)} · ${r.clips} clips · ${short(r.duration || 0)} · ${r.size}`}</div>
+                    <div className="row-btns">
+                      {!r.missing && <button className="primary" onClick={() => openProject(r.path)}>Open</button>}
+                      {!r.missing && <button onClick={() => api.shell.reveal(r.path)}>Show in folder</button>}
+                      <button className="ghost small" onClick={async () => { await api.project.forget(r.path); loadRecent(); }}>Remove from list</button>
+                    </div>
+                  </div>
+                ))}
+              </div>
+            )}
+          </section>
+        )}
+
+        {tab === 'scan' && (
+          <section>
+            <h2>AI-assisted projects on this computer</h2>
+            <p className="dim small">Looks through every drive (skipping system, program and cache folders) for Cutline projects, talking-head pipeline projects, Hyperframes projects and folders you have worked on with Claude Code. It only reads; nothing is changed or sent anywhere.</p>
+            <div className="row-btns">
+              {progress ? <button onClick={() => api.scan.cancel()}>Stop scan</button> : <button className="primary" onClick={runScan}>{scan ? 'Scan again' : 'Scan this computer'}</button>}
+              {progress && <span className="small dim">Scanning… {progress.dirs.toLocaleString()} folders, {progress.found} found <span className="path-line">{progress.at}</span></span>}
+              {!progress && scan && <span className="small dim">Last scan {when(scan.at)}: {scan.dirs.toLocaleString()} folders on {scan.roots.join(' ')}</span>}
+              <span className="grow" />
+              {scan && <input placeholder="Filter" value={filter} onChange={(e) => setFilter(e.target.value)} />}
+            </div>
+            {scan && GROUPS.map(([type, title, hint]) => {
+              const list = items.filter((x) => x.type === type);
+              if (!list.length) return null;
+              return (
+                <div key={type} className="group">
+                  <h3>{title} <span className="count-pill">{list.length}</span> <span className="dim small">{hint}</span></h3>
+                  <div className="rows">
+                    {list.map((x) => {
+                      const existing = x.type === 'pipeline' && cutlineIn(x.path);
+                      return (
+                        <div key={x.type + x.path} className={`row-item${x.exists === false ? ' missing' : ''}`}>
+                          <div className="ri-main">
+                            <div className="ri-name">{x.name}</div>
+                            <div className="dim small path-line" title={x.path}>{x.path}</div>
+                          </div>
+                          <div className="ri-meta small dim">{when(x.modified)}{x.sessions ? ` · ${x.sessions} session${x.sessions > 1 ? 's' : ''}` : ''}{x.exists === false ? ' · folder gone' : ''}</div>
+                          <div className="ri-btns">
+                            {x.type === 'cutline' && <button className="primary" onClick={() => openProject(x.path)}>Open</button>}
+                            {x.type === 'pipeline' && (existing ? <button className="primary" onClick={() => openProject(existing.path)}>Open</button> : <button className="primary" onClick={() => importFolder(x.path)}>Import</button>)}
+                            {x.type === 'pipeline' && existing && <button onClick={() => importFolder(x.path)} title="Make a fresh timeline from the pipeline's files">Import again</button>}
+                            {x.exists !== false && <button onClick={() => (x.type === 'cutline' ? api.shell.reveal(x.path) : api.shell.open(x.path))}>{x.type === 'cutline' ? 'Show in folder' : 'Open folder'}</button>}
+                          </div>
+                        </div>
+                      );
+                    })}
+                  </div>
+                </div>
+              );
+            })}
+            {scan && !items.length && <p className="dim">Nothing matches.</p>}
+          </section>
+        )}
+      </main>
+    </div>
+  );
+}
