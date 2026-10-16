@@ -23,8 +23,10 @@ contextBridge.exposeInMainWorld('cutline', {
   media: {
     import: (projectPath, paths) => ipcRenderer.invoke('media:import', projectPath, paths),
     makeProxies: (projectPath, media) => ipcRenderer.invoke('media:proxies', projectPath, media),
+    thumbs: (projectPath, media) => ipcRenderer.invoke('media:thumbs', projectPath, media),
     url: (file) => 'cutline-media://f/' + encodeURIComponent(file),
   },
+  luts: { import: (paths) => ipcRenderer.invoke('luts:import', paths), read: (f) => ipcRenderer.invoke('luts:read', f) },
   exporter: {
     choose: (name) => ipcRenderer.invoke('export:choose', name),
     start: (job) => ipcRenderer.invoke('export:start', job),

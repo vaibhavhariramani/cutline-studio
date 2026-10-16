@@ -6,7 +6,8 @@
 const path = require('node:path');
 const fs = require('node:fs');
 const crypto = require('node:crypto');
-const { probe, run } = require('./tools.cjs');
+const { execFile } = require('node:child_process');
+const { probe, run, ffmpeg } = require('./tools.cjs');
 
 const PLAYABLE = new Set(['h264', 'vp8', 'vp9', 'av1']);
 const AUDIO_EXT = new Set(['.wav', '.mp3', '.m4a', '.aac', '.ogg', '.opus', '.flac']);
@@ -71,4 +72,42 @@ class ProxyQueue {
   }
 }
 
-module.exports = { mediaEntry, needsProxy, ProxyQueue };
+// Small pictures for the media panel: a frame of a video or image, the waveform of a sound.
+// Made a few at a time, kept in the project's cache folder, reported one by one as they finish.
+class ThumbQueue {
+  constructor(send) { this.send = send; this.jobs = []; this.running = 0; this.seen = new Set(); }
+  add(entries, cacheDir) {
+    const dir = path.join(cacheDir, 'thumbs');
+    fs.mkdirSync(dir, { recursive: true });
+    for (const m of entries) {
+      let st;
+      try { st = fs.statSync(m.path); } catch { continue; }
+      const key = crypto.createHash('sha1').update(`${m.path}|${st.size}|${st.mtimeMs}|thumb1`).digest('hex').slice(0, 16);
+      const out = path.join(dir, `${key}.${m.kind === 'audio' ? 'png' : 'jpg'}`);
+      if (fs.existsSync(out)) { this.send('media:thumb', { id: m.id, file: out }); continue; }
+      if (this.seen.has(out)) continue;
+      this.seen.add(out);
+      this.jobs.push({ m, out });
+    }
+    for (let i = 0; i < 3; i++) this.next();
+  }
+  next() {
+    if (this.running >= 3) return;
+    const job = this.jobs.shift();
+    if (!job) return;
+    this.running++;
+    const { m, out } = job;
+    const at = m.kind === 'video' && m.duration > 2 ? Math.min(3, m.duration * 0.1) : 0;
+    const args = m.kind === 'audio'
+      ? ['-i', m.path, '-filter_complex', 'aformat=channel_layouts=mono,showwavespic=s=480x120:colors=0x5fd39a', '-frames:v', '1', out]
+      : ['-ss', String(at), '-i', m.path, '-frames:v', '1', '-vf', "scale='min(320,iw)':-2", '-q:v', '4', out];
+    execFile(ffmpeg, ['-hide_banner', '-v', 'error', '-y', ...args], { windowsHide: true, timeout: 60000 }, (err) => {
+      this.running--;
+      this.seen.delete(out);
+      if (!err && fs.existsSync(out)) this.send('media:thumb', { id: m.id, file: out });
+      this.next();
+    });
+  }
+}
+
+module.exports = { mediaEntry, needsProxy, ProxyQueue, ThumbQueue };

@@ -4,6 +4,8 @@ import * as TL from './shared/timeline.js';
 import { renderText } from './lib/textRender.js';
 import { pause } from './playback.js';
 import { snapshot } from './components/Preview.jsx';
+import { newEffect, effectLabel, transitionById, toCube, colourKey, pictureFx, WHIP_SIGMA } from './shared/effects.js';
+import { lutTable } from './lib/luts.js';
 
 const api = window.cutline;
 export const P = () => editor.get().project;
@@ -25,6 +27,8 @@ export function setProject({ path, project }, report) {
   editor.set({ project, path, past: [], future: [], selection: null, dirty: false, modal: null });
   const need = project.media.filter((m) => !m.missing && !m.proxy);
   if (need.length) api.media.makeProxies(path, need);
+  editor.set({ thumbs: {}, viewer: null });
+  api.media.thumbs(path, project.media.filter((m) => !m.missing));
   const missing = project.media.filter((m) => m.missing);
   if (missing.length) toast(`${missing.length} media file(s) are missing: ${missing.slice(0, 3).map((m) => m.name).join(', ')}`, 'error');
   if (report) editor.set({ modal: { type: 'report', report } });
@@ -33,7 +37,10 @@ export function setProject({ path, project }, report) {
 export async function save() {
   const s = editor.get();
   if (!s.project || !s.path) return;
-  await api.project.save(s.path, { ...s.project, updatedAt: new Date().toISOString(), view: { ...s.project.view, playhead: clock.get().t } });
+  const r = await api.project.save(s.path, { ...s.project, updatedAt: new Date().toISOString(), view: { ...s.project.view, playhead: clock.get().t } });
+  if (r?.busy) return; // waiting for an answer about a file changed elsewhere
+  if (r?.reload) { setProject(r.reload); toast('Opened the version on disk'); return; }
+  if (r?.movedTo) { editor.set({ path: r.movedTo, dirty: false }); toast(`Your version is saved as ${r.movedTo.split(/[\\/]/).pop()}`); return; }
   editor.set({ dirty: false });
 }
 
@@ -81,7 +88,7 @@ Render it first (in the project folder: npx hyperframes render), or press OK to 
     }
     if (!r) return;
     setProject(r);
-    if (r.render) toast(`Opened the render ${r.render.split(/[\/]/).pop()}${r.others?.length ? ` (${r.others.length} other render(s) found)` : ''}`);
+    if (r.render) toast(`Opened the render ${r.render.split(/[\\/]/).pop()}${r.others?.length ? ` (${r.others.length} other render(s) found)` : ''}`);
   } catch (e) { toast(String(e.message || e).replace(/^Error invoking remote method '[^']+': (Error: )?/, ''), 'error'); }
 }
 
@@ -98,6 +105,7 @@ export async function importMedia(paths) {
   const v = fresh.find((m) => m.kind === 'video');
   if (v && !s.project.clips.length && v.width) project = { ...project, settings: { ...project.settings, width: v.width, height: v.height, fps: Math.round(v.fps) || 30 } };
   commit(project);
+  if (fresh.length) api.media.thumbs(s.path, fresh);
   return r.media.map((m) => project.media.find((x) => x.path === m.path));
 }
 
@@ -152,4 +160,121 @@ export function textBitmaps(project) {
     out[c.id] = { data: b.url, width: b.width, height: b.height };
   }
   return out;
+}
+
+// ── effects, filters, LUTs, transitions ──
+// an effect clip on an effect track: its effects change everything on the tracks below it
+export function addEffectClip({ start = clock.get().t, duration = 3, effects = [], trackId, label } = {}) {
+  let p = P();
+  const s = TL.snap(Math.max(0, start), p.settings.fps), d = Math.max(1 / p.settings.fps, duration);
+  const r = TL.freeTrack(p, 'effect', s, s + d, trackId);
+  p = r.project;
+  const clip = { id: TL.uid('c'), trackId: r.trackId, kind: 'effect', start: s, in: 0, out: d, speed: 1, volume: 0, opacity: 1, transform: { x: 0, y: 0, scale: 1, rotation: 0 }, keyframes: {}, fadeIn: 0, fadeOut: 0, effects, label: label || effects.map((e) => effectLabel(e, p)).join(' + ') || 'Effects' };
+  commit({ ...p, clips: [...p.clips, clip] }, { select: clip.id });
+  return clip;
+}
+// add an effect to clips (the selected one by default), or as an effect clip when there is no
+// picture clip to put it on. A clip has at most one Filter: a new one replaces the old.
+export function addEffect(type, { clipIds, params, strength, asLayer, start, duration, trackId } = {}) {
+  const p = P();
+  const ids = clipIds ?? (editor.get().selection ? [editor.get().selection] : []);
+  const targets = ids.map((id) => p.clips.find((c) => c.id === id)).filter((c) => c && c.kind !== 'audio');
+  const make = () => newEffect(type, { strength, params });
+  if (asLayer || !targets.length) { const c = addEffectClip({ start, duration, trackId, effects: [make()] }); return { layer: c }; }
+  let next = p;
+  for (const c of targets) {
+    const list = [...(c.effects || [])], e = make();
+    const i = type === 'filter' ? list.findIndex((x) => x.type === 'filter') : -1;
+    if (i >= 0) list[i] = { ...e, id: list[i].id, strength: list[i].strength }; else list.push(e);
+    next = TL.updateClip(next, c.id, { effects: list });
+  }
+  commit(next, { select: targets[0].id });
+  return { clips: targets.map((c) => c.id) };
+}
+export function patchEffect(p, clipId, fxId, patch) {
+  const c = p.clips.find((x) => x.id === clipId);
+  if (!c) return p;
+  const effects = (c.effects || []).map((e) => (e.id === fxId ? { ...e, ...patch, params: { ...e.params, ...(patch.params || {}) } } : e));
+  return TL.updateClip(p, clipId, { effects });
+}
+export function removeEffect(p, clipId, fxId) {
+  const c = p.clips.find((x) => x.id === clipId);
+  return c ? TL.updateClip(p, clipId, { effects: (c.effects || []).filter((e) => e.id !== fxId) }) : p;
+}
+export function moveEffect(p, clipId, fxId, dir) {
+  const c = p.clips.find((x) => x.id === clipId);
+  const list = [...(c?.effects || [])], i = list.findIndex((e) => e.id === fxId), j = i + dir;
+  if (i < 0 || j < 0 || j >= list.length) return p;
+  [list[i], list[j]] = [list[j], list[i]];
+  return TL.updateClip(p, clipId, { effects: list });
+}
+// a transition into this clip (type null removes it)
+export function setTransition(clipId, type, duration) {
+  const p = P(), c = p.clips.find((x) => x.id === clipId);
+  if (!c) throw new Error(`no clip with id ${clipId}`);
+  if (c.kind === 'audio' || c.kind === 'effect') throw new Error('transitions go on video, image and text clips');
+  if (type && !transitionById(type)) throw new Error(`unknown transition "${type}"`);
+  const tr = type ? { type, duration: Math.max(0.05, Math.min(5, duration ?? c.transition?.duration ?? transitionById(type).def)) } : undefined;
+  commit(TL.updateClip(p, clipId, { transition: tr }), { select: clipId });
+  return TL.transitionWindow(P(), P().clips.find((x) => x.id === clipId));
+}
+// the clip a transition dropped at time t on a track belongs to: the clip starting nearest to t
+export function transitionTarget(p, trackId, t) {
+  const on = p.clips.filter((c) => c.trackId === trackId && c.kind !== 'effect').sort((a, b) => a.start - b.start);
+  let best = null, bd = Infinity;
+  for (const c of on) { const d = Math.abs(c.start - t); if (d < bd) { bd = d; best = c; } }
+  return best;
+}
+export async function importLuts(paths) {
+  const list = await api.luts.import(paths);
+  if (!list?.length) return [];
+  const p = P(), have = p.luts || [];
+  const added = [];
+  for (const L of list) {
+    const old = have.find((x) => x.path === L.path);
+    if (old) { added.push(old); continue; }
+    const e = { id: TL.uid('lut'), name: L.name, path: L.path };
+    added.push(e);
+  }
+  const fresh = added.filter((x) => !have.includes(x));
+  if (fresh.length) commit({ ...p, luts: [...have, ...fresh] });
+  return added;
+}
+// the exporter's colour tables: one .cube per distinct set of colour effects
+export async function exportLuts(project) {
+  const tables = {}, of = {};
+  for (const c of project.clips) {
+    const key = colourKey(c.effects);
+    if (key === '[]') continue;
+    if (!(key in tables)) {
+      const L = await lutTable(project, c.effects);
+      tables[key] = L ? toCube(L) : null;
+    }
+    if (tables[key]) of[c.id] = key;
+  }
+  const keys = Object.keys(tables).filter((k) => tables[k]);
+  return { tables: Object.fromEntries(keys.map((k, i) => [`t${i}`, tables[k]])), of: Object.fromEntries(Object.entries(of).map(([id, k]) => [id, `t${keys.indexOf(k)}`])) };
+}
+// the exporter's transitions and picture effects, worked out with the same code as the preview
+export function exportPlan(project) {
+  const short = Math.min(project.settings.width, project.settings.height);
+  const windows = TL.transitionWindows(project).map((w) => {
+    const def = transitionById(w.type) || transitionById('fade');
+    return { trackId: w.trackId, aId: w.a?.id || null, bId: w.b.id, t0: w.t0, t1: w.t1, xf: def.xf, whip: def.whip ? (WHIP_SIGMA * short) / 1080 : 0 };
+  });
+  const fx = {};
+  for (const c of project.clips) { const f = pictureFx(c.effects); if (f.length) fx[c.id] = f; }
+  return { windows, fx };
+}
+// something from the library (a filter, LUT, effect or transition) dropped or clicked:
+// onto a clip (the selected one by default), or as an effect clip at a time
+export function applyLibraryItem(item, { clipId, start, asLayer, trackId } = {}) {
+  if (item.kind === 'transition') {
+    const id = clipId || editor.get().selection;
+    if (!id) throw new Error('Drop the transition on a clip, or select one first.');
+    return { window: setTransition(id, item.id) };
+  }
+  const type = item.kind === 'effect' ? item.id : item.kind;
+  const params = item.kind === 'filter' ? { preset: item.id } : item.kind === 'lut' ? { lut: item.id } : undefined;
+  return addEffect(type, { clipIds: clipId ? [clipId] : undefined, params, asLayer: asLayer || (!clipId && start != null), start, trackId });
 }

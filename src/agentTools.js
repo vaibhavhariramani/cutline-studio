@@ -1,7 +1,8 @@
 // What the assistant's tools do. Each call becomes one undoable change.
 import { editor, clock, commit, undo } from './store.js';
 import * as TL from './shared/timeline.js';
-import { addMediaClip, addTextClip, importMedia, P } from './actions.js';
+import { addMediaClip, addTextClip, importMedia, P, addEffect, patchEffect, removeEffect, setTransition } from './actions.js';
+import { EFFECTS, FILTERS, TRANSITIONS, effectLabel } from './shared/effects.js';
 import { seek, pause } from './playback.js';
 import { snapshot } from './components/Preview.jsx';
 
@@ -16,6 +17,9 @@ const summary = (p, c) => {
   const tf = c.transform || {};
   if (tf.x || tf.y || (tf.scale ?? 1) !== 1 || tf.rotation) o.transform = { x: r3(tf.x || 0), y: r3(tf.y || 0), scale: r3(tf.scale ?? 1), rotation: r3(tf.rotation || 0) };
   if ((c.volume ?? 1) !== 1) o.volume = c.volume;
+  if (c.effects?.length) o.effects = c.effects.map((e) => ({ id: e.id, type: e.type, name: effectLabel(e, p), strength: e.strength, on: e.on !== false ? undefined : false, params: e.params }));
+  if (c.transition) o.transition_in = c.transition;
+  if (c.kind === 'effect') o.mix = c.opacity ?? 1;
   return o;
 };
 const need = (id) => { const c = P().clips.find((x) => x.id === id); if (!c) throw new Error(`no clip with id ${id}`); return c; };
@@ -76,7 +80,7 @@ const TOOLS = {
     if (duration !== undefined) patch.out = (patch.in ?? c.in) + duration * (speed ?? c.speed ?? 1);
     if (speed !== undefined) patch.speed = Math.max(0.25, Math.min(4, speed));
     if (start !== undefined) patch.start = Math.max(0, TL.snap(start, p.settings.fps));
-    if (track_id !== undefined) { const t = TL.trackOf(p, track_id); if (!t) throw new Error(`no track ${track_id}`); if ((t.kind === 'audio') !== (c.kind === 'audio')) throw new Error(`a ${c.kind} clip cannot go on a ${t.kind} track`); patch.trackId = track_id; }
+    if (track_id !== undefined) { const t = TL.trackOf(p, track_id); if (!t) throw new Error(`no track ${track_id}`); if ((t.kind === 'audio') !== (c.kind === 'audio') || (t.kind === 'effect') !== (c.kind === 'effect')) throw new Error(`a ${c.kind} clip cannot go on a ${t.kind} track`); patch.trackId = track_id; }
     if (volume !== undefined) patch.volume = Math.max(0, Math.min(2, volume));
     if (opacity !== undefined) patch.opacity = Math.max(0, Math.min(1, opacity));
     for (const [k, v] of Object.entries({ x, y, scale, rotation })) if (v !== undefined) tf[k] = v;
@@ -161,9 +165,41 @@ const TOOLS = {
   add_track({ kind, name }) {
     const p = P();
     const n = p.tracks.filter((t) => t.kind === kind).length + 1;
-    const track = { id: TL.uid(kind[0]), kind, name: name || `${kind === 'video' ? 'Video' : kind === 'text' ? 'Text' : 'Audio'} ${n}` };
+    const track = { id: TL.uid(kind[0]), kind, name: name || `${TL.TRACK_NAME[kind]} ${n}` };
     commit({ ...p, tracks: TL.insertTrack(p.tracks, track) });
     return { track };
+  },
+  list_library() {
+    const p = P();
+    return {
+      effects: Object.fromEntries(Object.entries(EFFECTS).map(([k, d]) => [k, { name: d.name, group: d.group, default_strength: d.strength ?? 1, params: d.params.map((q) => ({ name: q.k, label: q.label, type: q.type || 'number', min: q.min, max: q.max, default: q.def, options: q.options?.map((o) => o[0]) })) }])),
+      filter_presets: FILTERS.map((f) => ({ id: f.id, name: f.name })),
+      luts: (p.luts || []).map((l) => ({ id: l.id, name: l.name })),
+      transitions: TRANSITIONS.map((x) => ({ id: x.id, name: x.name, default_duration: x.def })),
+    };
+  },
+  add_effect({ type, clip_ids, layer_start, layer_duration, strength, params }) {
+    if (!EFFECTS[type]) throw new Error(`unknown effect "${type}"; one of ${Object.keys(EFFECTS).join(', ')}`);
+    if (type === 'filter' && params?.preset && !FILTERS.some((f) => f.id === params.preset)) throw new Error(`unknown filter preset "${params.preset}"`);
+    if (type === 'lut' && !(P().luts || []).some((l) => l.id === params?.lut)) throw new Error('give params.lut: the id of an imported LUT (see list_library)');
+    if (clip_ids) for (const id of clip_ids) need(id);
+    const asLayer = layer_start !== undefined;
+    if (!asLayer && !clip_ids?.length) throw new Error('give clip_ids, or layer_start for an effect clip');
+    const r = addEffect(type, { clipIds: clip_ids, params, strength, asLayer, start: layer_start, duration: layer_duration ?? 3 });
+    return r.layer ? { effect_clip: summary(P(), r.layer) } : { clips: r.clips.map((id) => summary(P(), need(id))) };
+  },
+  edit_effect({ clip_id, effect_id, strength, on, params, remove }) {
+    const c = need(clip_id);
+    if (!(c.effects || []).some((e) => e.id === effect_id)) throw new Error(`clip ${clip_id} has no effect ${effect_id}`);
+    const p = P();
+    const next = remove ? removeEffect(p, clip_id, effect_id) : patchEffect(p, clip_id, effect_id, { ...(strength !== undefined ? { strength: Math.max(0, Math.min(2, strength)) } : {}), ...(on !== undefined ? { on } : {}), ...(params ? { params } : {}) });
+    commit(next);
+    return { clip: summary(next, next.clips.find((x) => x.id === clip_id)) };
+  },
+  set_transition({ clip_id, type, duration }) {
+    need(clip_id);
+    const w = setTransition(clip_id, type === 'none' ? null : type, duration);
+    return w ? { transition: { type: w.type, from: w.a ? w.a.id : 'nothing', start: r3(w.t0), end: r3(w.t1) } } : { removed: true };
   },
   seek({ time }) { pause(); seek(time); return { playhead: r3(clock.get().t) }; },
   async get_frame({ time }) {

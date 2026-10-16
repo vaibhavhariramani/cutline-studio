@@ -6,6 +6,7 @@ import { editor, clock, commit } from '../store.js';
 import * as TL from '../shared/timeline.js';
 import { seek } from '../playback.js';
 import { round } from '../lib/format.js';
+import { EffectStack, TransitionBox, Slide } from './EffectsEditor.jsx';
 
 const PROP_LABEL = { x: 'Position X', y: 'Position Y', scale: 'Scale', rotation: 'Rotation', opacity: 'Opacity' };
 const STEP = { x: 1, y: 1, scale: 0.01, rotation: 1, opacity: 0.01 };
@@ -76,7 +77,15 @@ export default function Inspector() {
         {(c.kind === 'audio' || m?.hasAudio) && <label>Volume <input type="range" min="0" max="2" step="0.01" value={c.volume ?? 1} onChange={(e) => upd({ volume: Number(e.target.value) })} /> <span className="small">{Math.round((c.volume ?? 1) * 100)}%</span></label>}
       </section>
 
-      {c.kind !== 'audio' && (
+      {c.kind === 'effect' && (
+        <section>
+          <h4>Mix</h4>
+          <label>Amount <Slide value={c.opacity ?? 1} min={0} max={1} step={0.01} fmt={(v) => `${Math.round(v * 100)}%`} apply={(p, v) => TL.updateClip(p, c.id, { opacity: v ?? 1 })} /></label>
+          <p className="dim small">How much of the effected picture shows. Fade in and out ramp it.</p>
+        </section>
+      )}
+
+      {c.kind !== 'audio' && c.kind !== 'effect' && (
         <section>
           <h4>Transform <span className="grow" />
             <button className="tiny" title="Previous keyframe" onClick={() => jump(-1)}>◀◆</button>
@@ -106,6 +115,9 @@ export default function Inspector() {
           </div>
         </section>
       )}
+
+      {c.kind !== 'audio' && c.kind !== 'effect' && <TransitionBox clip={c} />}
+      {c.kind !== 'audio' && <EffectStack clip={c} />}
 
       {txt && (
         <section>

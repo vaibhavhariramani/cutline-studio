@@ -1,9 +1,14 @@
 // Exports the timeline with ffmpeg, from the original media (never the preview proxies).
 // The picture is made in chunks of about ten seconds, each a fresh ffmpeg run, so only the clips
 // visible in that chunk are open at once; the chunks are joined without re-encoding. Every clip
-// that overlaps a chunk is read from the right point of its source, so a chunk can start anywhere.
-// Keyframes become per-frame ffmpeg expressions (scale, position, rotation; opacity by fades or a
-// constant). The sound is mixed in one pass over the whole timeline.
+// that overlaps a chunk is read from the right point of its source, so a chunk can start anywhere
+// (but never inside a transition). Keyframes become per-frame ffmpeg expressions (scale, position,
+// rotation; opacity by fades or a constant). The sound is mixed in one pass over the whole timeline.
+//
+// Effects: the editor sends each clip's colour effects as one .cube LUT (lutFiles) and its picture
+// effects with their strength applied (plan.fx); effect clips filter everything below them;
+// transitions (plan.windows) are ffmpeg's xfade between the two clips drawn on transparent
+// frames, the same formulas the preview uses.
 const path = require('node:path');
 const fs = require('node:fs');
 const { spawnSync } = require('node:child_process');
@@ -13,7 +18,7 @@ const n4 = (x) => (Math.round(x * 1e4) / 1e4).toFixed(4);
 const even = (x) => Math.max(2, Math.round(x / 2) * 2);
 const clipDur = (c) => Math.max(0, (c.out - c.in) / (c.speed || 1));
 
-// a keyframe track as an ffmpeg expression of t (seconds of the chunk); off = clip start - chunk start
+// a keyframe track as an ffmpeg expression of t (seconds of the stream); off = clip start on that clock
 function expr(clip, prop, base, off, scale = 1) {
   const ks = clip.keyframes?.[prop];
   if (!ks || !ks.length) return { e: n4(base * scale), animated: false };
@@ -28,7 +33,9 @@ function expr(clip, prop, base, off, scale = 1) {
   }
   return { e: `if(lt(t,${T(ks[0].t)}),${v(ks[0].v)},${e})`, animated: true };
 }
-const escPath = (p) => `'${p.replace(/\\/g, '/').replace(/:/g, '\\:').replace(/'/g, "'\\\\''")}'`;
+// a file path as a filter option inside a filtergraph: escaped once for the option parser
+// (\ ' :) and again for the graph parser (\ ' [ ] , ;), so names like "It's" work
+const escPath = (p) => p.replace(/\\/g, '/').replace(/[\\':]/g, (c) => `\\${c}`).replace(/[\\'[\],;]/g, (c) => `\\${c}`);
 
 function encoderArgs(quality) {
   const crf = { high: 17, standard: 20, small: 26 }[quality] ?? 20;
@@ -37,13 +44,35 @@ function encoderArgs(quality) {
     : ['-c:v', 'libx264', '-preset', 'veryfast', '-crf', String(crf)];
 }
 
-async function exportProject({ project, textImages, out, opts = {}, onProgress, signal }) {
+// picture effects as ffmpeg filters; k = output pixels per project pixel. alpha: the stream has
+// transparency to keep (vignette would drop it, so the alpha goes round it).
+let lbl = 0;
+function fxChain(fx, k, { enable, alpha } = {}) {
+  const en = enable ? `:enable='${enable}'` : '';
+  const out = [];
+  for (const e of fx || []) {
+    const a = e.amount * k;
+    if (e.type === 'blur') out.push(`gblur=sigma=${n4(a)}${en}`);
+    else if (e.type === 'motionblur') out.push(e.dir === 'v' ? `gblur=sigma=0:sigmaV=${n4(a)}${en}` : `gblur=sigma=${n4(a)}:sigmaV=0${en}`);
+    else if (e.type === 'rgbsplit') { const px = Math.round(a); if (px) out.push(`rgbashift=rh=${-px}:bh=${px}:edge=smear${en}`); }
+    else if (e.type === 'vignette') {
+      const v = `vignette=angle=${n4((e.amount * Math.PI) / 2)}${en}`;
+      if (alpha) { const i = lbl++; out.push(`split[vg${i}a][vg${i}b];[vg${i}b]alphaextract[vg${i}c];[vg${i}a]${v}[vg${i}d];[vg${i}d][vg${i}c]alphamerge`); } else out.push(v);
+    } else if (e.type === 'grain') out.push(`noise=alls=${Math.max(1, Math.round(e.amount))}:allf=t${en}`);
+    else if (e.type === 'sharpen') out.push(`unsharp=5:5:${n4(Math.min(5, e.amount))}:5:5:0${en}`);
+    else if (e.type === 'glow') { const i = lbl++; out.push(`split[gl${i}a][gl${i}b];[gl${i}b]gblur=sigma=${n4(e.radius * k)}[gl${i}c];[gl${i}a][gl${i}c]blend=all_mode=screen:all_opacity=${n4(e.mix)}:c3_mode=normal:c3_opacity=1${en}`); }
+  }
+  return out;
+}
+
+async function exportProject({ project, textImages, lutFiles = {}, plan = {}, out, opts = {}, onProgress, signal }) {
   warned.clear();
+  lbl = 0;
   const S = project.settings;
   const W = even(opts.width || S.width), H = even(opts.height || S.height), fps = opts.fps || S.fps;
   const k = W / S.width;
   const media = new Map(project.media.map((m) => [m.id, m]));
-  const trackIdx = new Map(project.tracks.map((t, i) => [t.id, i]));
+  const clips = new Map(project.clips.map((c) => [c.id, c]));
   const tracks = new Map(project.tracks.map((t) => [t.id, t]));
   const total = project.clips.reduce((d, c) => Math.max(d, c.start + clipDur(c)), 0);
   const [A0, B0] = opts.range ? [Math.max(0, opts.range[0]), Math.min(total, opts.range[1])] : [0, total];
@@ -52,18 +81,27 @@ async function exportProject({ project, textImages, out, opts = {}, onProgress, 
   const totalFrames = Math.round((B0 - A0) * fps);
   const report = (stage, f) => onProgress?.({ stage, fraction: Math.max(0, Math.min(1, f)) });
   const enc = encoderArgs(opts.quality);
+  const fxOf = plan.fx || {};
+  const windows = (plan.windows || []).map((w) => ({ ...w, a: w.aId ? clips.get(w.aId) : null, b: clips.get(w.bId) })).filter((w) => w.b && tracks.get(w.trackId) && !tracks.get(w.trackId).hidden);
 
-  // which clips draw pictures, bottom track first
-  const visual = project.clips
-    .filter((c) => { const t = tracks.get(c.trackId); return t && t.kind !== 'audio' && !t.hidden && (c.kind === 'text' ? textImages[c.id] : media.get(c.mediaId)?.kind !== 'audio'); })
-    .sort((a, b) => trackIdx.get(a.trackId) - trackIdx.get(b.trackId) || a.start - b.start);
+  const drawable = (c) => {
+    const t = tracks.get(c.trackId);
+    if (!t || t.kind === 'audio' || t.kind === 'effect' || t.hidden || c.kind === 'effect') return false;
+    return c.kind === 'text' ? Boolean(textImages[c.id]) : Boolean(media.get(c.mediaId)) && media.get(c.mediaId).kind !== 'audio';
+  };
+  // a clip's own stretch of the timeline, less the transitions it is part of
+  const ownRange = (c) => {
+    let s = c.start, e = c.start + clipDur(c);
+    for (const w of windows) { if (w.b === c) s = Math.max(s, w.t1); if (w.a === c) e = Math.min(e, w.t0); }
+    return [s, e];
+  };
 
   try {
     // ── sound: one pass, every clip that makes sound, from its own file ──
     report('Mixing sound', 0);
     const audioClips = project.clips.filter((c) => {
       const t = tracks.get(c.trackId), m = media.get(c.mediaId);
-      return t && !t.muted && m && m.hasAudio !== false && (m.kind === 'audio' || m.hasAudio) && (c.volume ?? 1) > 0 && c.start < B0 && c.start + clipDur(c) > A0;
+      return t && !t.muted && t.kind !== 'effect' && m && m.hasAudio !== false && (m.kind === 'audio' || m.hasAudio) && (c.volume ?? 1) > 0 && c.start < B0 && c.start + clipDur(c) > A0;
     });
     const audio = path.join(work, 'audio.m4a');
     const parts = [];
@@ -96,55 +134,146 @@ async function exportProject({ project, textImages, out, opts = {}, onProgress, 
     }
     await run(['-i', mixWav, '-af', af, '-c:a', 'aac', '-b:a', '256k', '-ar', '48000', audio], { signal });
 
-    // ── picture, chunk by chunk ──
+    // ── picture, chunk by chunk; a chunk never ends inside a transition ──
     const CHUNK = Math.max(30, Math.round(fps * 10));
     const chunks = [];
-    for (let f = 0; f < totalFrames; f += CHUNK) chunks.push([f, Math.min(totalFrames, f + CHUNK)]);
+    for (let f = 0; f < totalFrames;) {
+      let g = Math.min(totalFrames, f + CHUNK);
+      for (const w of windows) { const a = Math.round((w.t0 - A0) * fps), b = Math.round((w.t1 - A0) * fps); if (g > a && g < b) g = Math.min(totalFrames, b); }
+      chunks.push([f, g]);
+      f = g;
+    }
     const list = [];
     for (let ci = 0; ci < chunks.length; ci++) {
       if (signal?.aborted) throw new Error('cancelled');
       const [fa, fb] = chunks[ci];
       const A = A0 + fa / fps, B = A0 + fb / fps, n = fb - fa;
-      const here = visual.filter((c) => c.start < B - 1e-6 && c.start + clipDur(c) > A + 1e-6);
       const args = ['-f', 'lavfi', '-i', `color=c=${(S.background || '#000000').replace('#', '0x')}:s=${W}x${H}:r=${fps}:d=${n4((n + 2) / fps)}`];
-      let g = '', last = '0:v', inputs = 1;
-      here.forEach((c, j) => {
+      let g = '', last = '0:v', inputs = 1, j = 0;
+
+      // one clip as a stream drawn over [s, e) of the timeline, on a clock whose zero is timeline T0.
+      // Before its start or after its end (inside a transition) it holds its first or last frame.
+      const clipStream = (c, s, e, T0, label) => {
         const m = media.get(c.mediaId), sp = c.speed || 1;
-        const s = Math.max(A, c.start), e = Math.min(B, c.start + clipDur(c));
-        const off = c.start - A; // clip start on the chunk clock (may be negative)
-        let fw, fh, file;
+        const off = c.start - T0;
+        let fw, fh;
         if (c.kind === 'text') {
           const img = textImages[c.id];
-          file = img.path; fw = img.width * k; fh = img.height * k;
-          args.push('-i', file);
+          fw = img.width * k; fh = img.height * k;
+          args.push('-i', img.path);
         } else {
           const ar = (m.width || 16) / (m.height || 9);
-          if (W / H > ar) { fh = H; fw = H * ar; } else { fw = W; fh = W / ar; }
+          if (S.width / S.height > ar) { fh = H; fw = H * ar; } else { fw = W; fh = W / ar; }
           if (m.kind === 'image') args.push('-i', m.path);
-          else args.push('-ss', n4(Math.max(0, c.in + (s - c.start) * sp)), '-t', n4((e - s) * sp + 0.2), '-i', m.path);
+        }
+        const still = c.kind === 'text' || m?.kind === 'image';
+        let pre = 0, post = 0;
+        if (!still) {
+          const maxT = Math.max(0.05, (m.duration || 0) - 0.05);
+          const srcS = c.in + (s - c.start) * sp, srcE = c.in + (e - c.start) * sp;
+          pre = Math.max(0, -srcS) / sp;
+          post = Math.max(0, srcE - maxT) / sp;
+          const ss = Math.min(Math.max(0, srcS), Math.max(0, maxT - 0.2));
+          args.push('-ss', n4(ss), '-t', n4(Math.max(0.25, Math.min(srcE, maxT) - ss + 0.2)), '-i', m.path);
         }
         const idx = inputs++;
-        const sc = expr(c, 'scale', c.transform?.scale ?? 1, off);
-        const X = expr(c, 'x', c.transform?.x ?? 0, off, k), Y = expr(c, 'y', c.transform?.y ?? 0, off, k);
-        const R = expr(c, 'rotation', c.transform?.rotation ?? 0, off);
-        const op = c.opacity ?? 1;
-        // scale down first: converting a 4K frame to RGBA before shrinking it costs more than everything else
+        const fx = fxOf[c.id] || [];
+        const lut = lutFiles[c.id] ? `lut3d=file=${escPath(lutFiles[c.id])}:interp=trilinear` : '';
+        let f;
+        // scale down first: converting a 4K frame to RGBA before shrinking it costs more than everything else.
         // a still (text or image) is decoded and scaled once, then repeated; looping the file instead re-decodes it every frame
-        const still = c.kind === 'text' || m?.kind === 'image';
-        let f = still
-          ? `[${idx}:v]scale=${even(fw)}:${even(fh)}:flags=bicubic,format=rgba,loop=loop=${Math.ceil((e - s) * fps) + 2}:size=1:start=0,setpts=N/${fps}/TB`
-          : `[${idx}:v]setpts=(PTS-STARTPTS)/${n4(sp)},fps=${fps},scale=${even(fw)}:${even(fh)}:flags=bicubic,format=rgba`;
+        if (still) {
+          f = `[${idx}:v]scale=${even(fw)}:${even(fh)}:flags=bicubic,format=rgba${lut ? ',' + lut : ''},loop=loop=${Math.ceil((e - s) * fps) + 2}:size=1:start=0,setpts=N/${fps}/TB`;
+          const fc = fxChain(fx, k, { alpha: true });
+          if (fc.length) f += ',' + fc.join(',') + ',format=rgba';
+        } else {
+          f = `[${idx}:v]setpts=(PTS-STARTPTS)/${n4(sp)},fps=${fps}`;
+          if (pre > 0 || post > 0) f += `,tpad=start_mode=clone:start_duration=${n4(pre)}:stop_mode=clone:stop_duration=${n4(post + 0.2)}`;
+          f += `,scale=${even(fw)}:${even(fh)}:flags=bicubic`;
+          if (lut) f += ',' + lut;
+          const fc = fxChain(fx, k, { alpha: m.alpha });
+          if (fc.length) f += ',' + fc.join(',');
+          f += ',format=rgba';
+        }
+        f += `,setpts=PTS+${n4(s - T0)}/TB`;
+        const sc = expr(c, 'scale', c.transform?.scale ?? 1, off);
+        const R = expr(c, 'rotation', c.transform?.rotation ?? 0, off);
         if (R.animated || Math.abs(c.transform?.rotation ?? 0) > 1e-3) f += `,rotate=a='(${R.e})*PI/180':ow='hypot(iw,ih)':oh=ow:c=none`;
-        f += `,setpts=PTS+${n4(s - A)}/TB`;
         if (sc.animated) f += `,scale=w='max(2,trunc(iw*(${sc.e})/2)*2)':h='max(2,trunc(ih*(${sc.e})/2)*2)':eval=frame`;
-        else if (Math.abs(sc.e - 1) > 1e-4) f += `,scale=${even(fw * sc.e)}:-2`;
+        else if (Math.abs(sc.e - 1) > 1e-4) f += `,scale=w='max(2,trunc(iw*${sc.e}/2)*2)':h=-2`;
+        const op = c.opacity ?? 1;
         if (op < 0.999) f += `,colorchannelmixer=aa=${n4(op)}`;
-        if (c.fadeIn > 0 && s <= c.start + c.fadeIn) f += `,fade=t=in:st=${n4(Math.max(0, off))}:d=${n4(c.fadeIn)}:alpha=1`;
-        if (c.fadeOut > 0 && e >= c.start + clipDur(c) - c.fadeOut) f += `,fade=t=out:st=${n4(off + clipDur(c) - c.fadeOut)}:d=${n4(c.fadeOut)}:alpha=1`;
+        if (c.fadeIn > 0 && s - T0 <= off + c.fadeIn) f += `,fade=t=in:st=${n4(Math.max(0, off))}:d=${n4(c.fadeIn)}:alpha=1`;
+        if (c.fadeOut > 0 && e - T0 >= off + clipDur(c) - c.fadeOut) f += `,fade=t=out:st=${n4(off + clipDur(c) - c.fadeOut)}:d=${n4(c.fadeOut)}:alpha=1`;
         if (c.keyframes?.opacity?.length) warnOnce('Opacity keyframes are not exported yet; each clip uses its base opacity and fades.');
-        g += `${f}[s${j}];\n[${last}][s${j}]overlay=x='(W-w)/2+(${X.e})':y='(H-h)/2+(${Y.e})':eval=frame:eof_action=pass:enable='between(t,${n4(s - A)},${n4(e - A - 0.5 / fps)})'[o${j}];\n`;
-        last = `o${j}`;
-      });
+        g += `${f}[${label}];\n`;
+        const X = expr(c, 'x', c.transform?.x ?? 0, off, k), Y = expr(c, 'y', c.transform?.y ?? 0, off, k);
+        return { x: `(W-w)/2+(${X.e})`, y: `(H-h)/2+(${Y.e})` };
+      };
+
+      for (const tr of project.tracks) {
+        if (tr.kind === 'audio' || tr.hidden) continue;
+        const on = project.clips.filter((c) => c.trackId === tr.id).sort((a, b) => a.start - b.start);
+        if (tr.kind === 'effect') {
+          // an effect clip filters everything drawn so far, switched on for its stretch of time.
+          // With a mix below 100% or fades, a filtered copy is laid over the unfiltered picture.
+          for (const c of on) {
+            const s = Math.max(A, c.start), e = Math.min(B, c.start + clipDur(c));
+            if (!(e > s + 1e-6)) continue;
+            const on2 = `between(t,${n4(s - A)},${n4(e - A - 0.5 / fps)})`;
+            const fc = fxChain(fxOf[c.id], k, { enable: on2 });
+            const lut = lutFiles[c.id] ? `lut3d=file=${escPath(lutFiles[c.id])}:interp=trilinear:enable='${on2}'` : '';
+            if (!lut && !fc.length) continue;
+            const chain = [lut, ...fc].filter(Boolean).join(',');
+            const i = j++, op = c.opacity ?? 1, cs = c.start - A;
+            const fadeIn = c.fadeIn > 0 && s <= c.start + c.fadeIn, fadeOut = c.fadeOut > 0 && e >= c.start + clipDur(c) - c.fadeOut;
+            if (op >= 0.999 && !fadeIn && !fadeOut) {
+              g += `[${last}]${chain},format=yuv420p[o${i}];\n`;
+            } else {
+              let f = `[${last}]split[e${i}a][e${i}b];\n[e${i}b]${chain},format=rgba`;
+              if (op < 0.999) f += `,colorchannelmixer=aa=${n4(op)}`;
+              if (fadeIn) f += `,fade=t=in:st=${n4(cs)}:d=${n4(c.fadeIn)}:alpha=1`;
+              if (fadeOut) f += `,fade=t=out:st=${n4(cs + clipDur(c) - c.fadeOut)}:d=${n4(c.fadeOut)}:alpha=1`;
+              g += `${f}[e${i}c];\n[e${i}a][e${i}c]overlay=enable='${on2}'[o${i}];\n`;
+            }
+            last = `o${i}`;
+          }
+          continue;
+        }
+        for (const c of on) {
+          if (!drawable(c)) continue;
+          const [vs, ve] = ownRange(c);
+          const s = Math.max(A, vs), e = Math.min(B, ve);
+          if (!(e > s + 1e-6)) continue;
+          const i = j++;
+          const pos = clipStream(c, s, e, A, `s${i}`);
+          g += `[${last}][s${i}]overlay=x='${pos.x}':y='${pos.y}':eval=frame:eof_action=pass:enable='between(t,${n4(s - A)},${n4(e - A - 0.5 / fps)})'[o${i}];\n`;
+          last = `o${i}`;
+        }
+        // transitions on this track: both clips drawn on transparent frames, mixed by xfade
+        for (const w of windows) {
+          if (w.trackId !== tr.id || !(w.t1 > A + 1e-6 && w.t0 < B - 1e-6)) continue;
+          const d = w.t1 - w.t0, i = j++;
+          const canvas = (l) => { g += `color=c=black@0:s=${W}x${H}:r=${fps}:d=${n4(d + 2 / fps)},format=rgba[${l}];\n`; };
+          const layer = (c, l) => {
+            canvas(`${l}0`);
+            if (!c || !drawable(c)) return `${l}0`;
+            const pos = clipStream(c, w.t0, w.t1, w.t0, `${l}1`);
+            g += `[${l}0][${l}1]overlay=x='${pos.x}':y='${pos.y}':eval=frame:format=auto:eof_action=pass[${l}];\n`;
+            return l;
+          };
+          const la = layer(w.a, `ta${i}`), lb = layer(w.b, `tb${i}`);
+          let f = `[${la}][${lb}]xfade=transition=${w.xf}:duration=${n4(d)}:offset=0`;
+          if (w.whip > 0) {
+            const S1 = n4(w.whip * k), S2 = n4(w.whip * 0.4 * k);
+            f += `,gblur=sigma=${S1}:sigmaV=0:enable='between(t,${n4(0.25 * d)},${n4(0.75 * d)})',gblur=sigma=${S2}:sigmaV=0:enable='between(t,${n4(0.1 * d)},${n4(0.25 * d)})+between(t,${n4(0.75 * d)},${n4(0.9 * d)})'`;
+          }
+          const cut0 = Math.max(0, A - w.t0), cut1 = Math.min(d, B - w.t0);
+          f += `,trim=start=${n4(cut0)}:end=${n4(cut1)},setpts=PTS-STARTPTS+${n4(Math.max(0, w.t0 - A))}/TB[tx${i}]`;
+          g += `${f};\n[${last}][tx${i}]overlay=eof_action=pass:enable='between(t,${n4(Math.max(0, w.t0 - A))},${n4(Math.min(B, w.t1) - A - 0.5 / fps)})'[o${i}];\n`;
+          last = `o${i}`;
+        }
+      }
       g += `[${last}]format=yuv420p[vout]`;
       const gf = path.join(work, `c${ci}.graph`), cf = path.join(work, `c${ci}.mp4`);
       fs.writeFileSync(gf, g);

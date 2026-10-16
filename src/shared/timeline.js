@@ -1,10 +1,12 @@
 // The timeline model, shared by the editor (renderer) and the exporter (main process).
 // Everything is plain JSON so a project saves as one file. Times are seconds.
 //
-//   project.tracks  bottom to top for visual tracks; kind 'video' | 'text' | 'audio'
+//   project.tracks  bottom to top for visual tracks; kind 'video' | 'text' | 'effect' | 'audio'
+//                   (an effect track holds effect clips, which change the picture of the tracks below)
 //   project.clips   { id, trackId, kind, mediaId?, start, in, out, speed, volume, opacity,
 //                     transform: { x, y, scale, rotation }, keyframes: { prop: [{ t, v, ease }] },
-//                     fadeIn, fadeOut, text?, label }
+//                     fadeIn, fadeOut, text?, label, effects?: [...], transition?: { type, duration } }
+//   Effects and transitions are described in effects.js.
 //   x / y are offsets of the clip's centre from the canvas centre, in project pixels.
 //   scale multiplies the clip's "fit inside the canvas" size. Keyframe t is seconds from clip start.
 
@@ -24,7 +26,7 @@ export const r3 = (x) => Math.round(x * 1000) / 1000;
 export function newProject({ name = 'Untitled', width = 1920, height = 1080, fps = 30 } = {}) {
   return {
     version: VERSION, name, createdAt: new Date().toISOString(),
-    settings: { width, height, fps, background: '#000000' },
+    settings: { width, height, fps, background: '#000000', textRef: 'short' },
     media: [],
     tracks: [
       { id: 'v_main', kind: 'video', name: 'Video 1' },
@@ -94,8 +96,9 @@ export function textDefaults(preset = 'plain') {
   const p = TEXT_PRESETS[preset] || TEXT_PRESETS.plain;
   return { content: 'Text', preset, font: 'Segoe UI', size: p.size, color: p.color, accent: p.accent, weight: p.weight, stroke: p.stroke, strokeWidth: p.strokeWidth, bg: p.bg, shadow: !!p.shadow, maxWidth: p.maxWidth, align: p.align || 'center' };
 }
-// sizes in a text style are for a 1080-line canvas; this scales them to the project
-export const textScale = (project) => project.settings.height / 1080;
+// sizes in a text style are for a canvas whose short side is 1080 pixels (projects made before
+// textRef existed measured from the height), and this scales them to the project
+export const textScale = (project) => (project.settings.textRef === 'short' ? Math.min(project.settings.width, project.settings.height) : project.settings.height) / 1080;
 
 // ── tracks and lanes ──
 export const trackOf = (p, id) => p.tracks.find((t) => t.id === id);
@@ -108,12 +111,19 @@ export function freeTrack(p, kind, start, end, preferId) {
   if (preferId && trackOf(p, preferId)?.kind === kind && !overlaps(p, preferId, start, end)) return { project: p, trackId: preferId };
   for (const t of [...p.tracks].reverse()) if (t.kind === kind && !overlaps(p, t.id, start, end)) return { project: p, trackId: t.id };
   const n = p.tracks.filter((t) => t.kind === kind).length + 1;
-  const track = { id: uid(kind[0]), kind, name: `${kind === 'video' ? 'Video' : kind === 'text' ? 'Text' : 'Audio'} ${n}` };
+  const track = { id: uid(kind[0]), kind, name: `${TRACK_NAME[kind]} ${n}` };
   return { project: { ...p, tracks: insertTrack(p.tracks, track) }, trackId: track.id };
 }
+export const TRACK_NAME = { video: 'Video', text: 'Text', effect: 'Effects', audio: 'Audio' };
 // visual tracks keep audio tracks after them
+// effect tracks go just above the video tracks, so by default they change the picture but not the text
 export function insertTrack(tracks, track) {
   if (track.kind === 'audio') return [...tracks, track];
+  if (track.kind === 'effect') {
+    let i = -1;
+    tracks.forEach((t, j) => { if (t.kind === 'video' || t.kind === 'effect') i = j; });
+    return [...tracks.slice(0, i + 1), track, ...tracks.slice(i + 1)];
+  }
   const firstAudio = tracks.findIndex((t) => t.kind === 'audio');
   return firstAudio < 0 ? [...tracks, track] : [...tracks.slice(0, firstAudio), track, ...tracks.slice(firstAudio)];
 }
@@ -141,8 +151,31 @@ export function splitClip(p, id, t) {
     kfB[prop] = [{ t: 0, v, ease: 'linear' }, ...ks.filter((k) => k.t > local).map((k) => ({ ...k, t: r3(k.t - local) }))];
   }
   const a = { ...c, out: cut, keyframes: kfA, fadeOut: 0 };
-  const b = { ...c, id: uid('c'), start: t, in: cut, keyframes: kfB, fadeIn: 0 };
+  const b = { ...c, id: uid('c'), start: t, in: cut, keyframes: kfB, fadeIn: 0, transition: undefined };
   return { ...p, clips: p.clips.flatMap((x) => (x.id === id ? [a, b] : [x])) };
 }
 
 export function mediaOf(p, id) { return p.media.find((m) => m.id === id); }
+
+// ── transitions ──
+// A transition sits on the cut into clip c: centred on it when another clip on the same track
+// ends where c starts (each side plays on past its own end: video keeps going, or holds its last
+// frame), otherwise it runs over the start of c, from nothing.
+export function transitionWindow(p, c) {
+  const tr = c.transition;
+  if (!tr || !tr.type || !(tr.duration > 0) || c.kind === 'audio' || c.kind === 'effect') return null;
+  const prev = p.clips.find((x) => x.trackId === c.trackId && x.id !== c.id && x.kind !== 'effect' && Math.abs(clipEnd(x) - c.start) < 0.02);
+  const fps = p.settings.fps || 30;
+  if (prev) {
+    const d = Math.min(tr.duration, clipDuration(prev), clipDuration(c));
+    const h = Math.round((d / 2) * fps) / fps;
+    return { type: tr.type, a: prev, b: c, t0: c.start - h, t1: c.start + h, trackId: c.trackId };
+  }
+  const d = Math.max(1 / fps, Math.min(tr.duration, clipDuration(c)));
+  return { type: tr.type, a: null, b: c, t0: c.start, t1: c.start + Math.round(d * fps) / fps, trackId: c.trackId };
+}
+export function transitionWindows(p) {
+  const out = [];
+  for (const c of p.clips) { const w = transitionWindow(p, c); if (w && w.t1 > w.t0) out.push(w); }
+  return out;
+}

@@ -5,11 +5,13 @@ import { useEffect, useRef, useState } from 'react';
 import { editor, clock, preview, commitFrom, commit, quiet, toast } from '../store.js';
 import * as TL from '../shared/timeline.js';
 import { seek, pause } from '../playback.js';
-import { addMediaClip, splitAtPlayhead, deleteSelection } from '../actions.js';
+import { addMediaClip, splitAtPlayhead, deleteSelection, applyLibraryItem, transitionTarget } from '../actions.js';
+import { transitionById } from '../shared/effects.js';
 import { short, clamp } from '../lib/format.js';
 
 const HEAD = 168;
-const ROW_H = { video: 46, text: 34, audio: 34 };
+const ROW_H = { video: 46, text: 34, effect: 30, audio: 34 };
+const TRACK_ICON = { video: '🎞', text: 'T', effect: '✦', audio: '♪' };
 
 function Playhead({ pps }) {
   const t = clock.use((s) => s.t);
@@ -126,12 +128,36 @@ export default function Timeline() {
   function onDrop(e, tr) {
     e.preventDefault();
     setGhost(null);
+    const fx = e.dataTransfer.getData('application/x-cutline-fx');
+    if (fx) { dropFx(e, tr, JSON.parse(fx)); return; }
     const id = e.dataTransfer.getData('application/x-cutline-media');
     if (!id) return;
     const m = TL.mediaOf(project, id);
     if (!m) return;
     const want = m.kind === 'audio' ? 'audio' : 'video';
     try { addMediaClip(id, snapT(timeAt(e.clientX)), tr.kind === want ? tr.id : undefined); } catch (err) { toast(err.message, 'error'); }
+  }
+  // a filter, LUT, effect or transition from the library: onto the clip under the pointer, or at that time
+  function dropFx(e, tr, item) {
+    const t = snapT(timeAt(e.clientX));
+    const el = document.elementsFromPoint(e.clientX, e.clientY).find((x) => x.dataset?.clip);
+    let c = el && project.clips.find((x) => x.id === el.dataset.clip);
+    try {
+      if (item.kind === 'transition') {
+        if (c && c.kind !== 'effect' && c.kind !== 'audio') {
+          // the right part of a clip means the cut after it
+          const r = el.getBoundingClientRect();
+          const next = project.clips.find((x) => x.trackId === c.trackId && x.id !== c.id && Math.abs(x.start - TL.clipEnd(c)) < 0.02);
+          if (next && e.clientX > r.left + r.width * 0.6) c = next;
+        } else c = tr.kind !== 'audio' && tr.kind !== 'effect' ? transitionTarget(project, tr.id, t) : null;
+        if (!c) { toast('Drop a transition on a video, image or text clip, near the cut it should go on.', 'error'); return; }
+        applyLibraryItem(item, { clipId: c.id });
+        toast(`${transitionById(item.id)?.name} into "${c.label || c.kind}"`);
+        return;
+      }
+      if (c && c.kind !== 'audio') { applyLibraryItem(item, { clipId: c.id }); toast(`Added to "${c.label || c.kind}"`); }
+      else { applyLibraryItem(item, { start: t, trackId: tr.kind === 'effect' ? tr.id : undefined }); toast('Added an effect clip: it changes everything on the tracks below it'); }
+    } catch (err) { toast(err.message, 'error'); }
   }
   function onWheel(e) {
     if (!e.ctrlKey) return;
@@ -154,10 +180,11 @@ export default function Timeline() {
   };
   const addTrack = (kind) => {
     const n = project.tracks.filter((t) => t.kind === kind).length + 1;
-    commit({ ...project, tracks: TL.insertTrack(project.tracks, { id: TL.uid(kind[0]), kind, name: `${kind === 'video' ? 'Video' : kind === 'text' ? 'Text' : 'Audio'} ${n}` }) });
+    commit({ ...project, tracks: TL.insertTrack(project.tracks, { id: TL.uid(kind[0]), kind, name: `${TL.TRACK_NAME[kind]} ${n}` }) });
   };
 
   const selClip = project.clips.find((c) => c.id === selection);
+  const wins = TL.transitionWindows(project);
   return (
     <div className="timeline">
       <div className="tl-toolbar">
@@ -166,6 +193,7 @@ export default function Timeline() {
         <span className="sep" />
         <button onClick={() => addTrack('video')}>+ Video track</button>
         <button onClick={() => addTrack('text')}>+ Text track</button>
+        <button onClick={() => addTrack('effect')} title="Effect clips on this track change every track below it">+ Effect track</button>
         <button onClick={() => addTrack('audio')}>+ Audio track</button>
         <span className="grow" />
         <span className="dim small">{project.clips.length} clips · {short(dur)}</span>
@@ -179,7 +207,7 @@ export default function Timeline() {
             <div key={tr.id} className={`row k-${tr.kind}${ghost === tr.id ? ' drop' : ''}`} style={{ height: ROW_H[tr.kind] }} data-track={tr.id}
               onPointerDown={onRowDown} onDragOver={(e) => { e.preventDefault(); setGhost(tr.id); }} onDragLeave={() => setGhost(null)} onDrop={(e) => onDrop(e, tr)}>
               <div className="row-head">
-                <span className="tname" title={tr.name}>{tr.kind === 'video' ? '🎞' : tr.kind === 'text' ? 'T' : '♪'} {tr.name}</span>
+                <span className="tname" title={tr.name}>{TRACK_ICON[tr.kind]} {tr.name}</span>
                 {tr.kind === 'audio'
                   ? <button className={`tiny${tr.muted ? ' on' : ''}`} title="Mute" onClick={() => setTrack(tr.id, { muted: !tr.muted })}>{tr.muted ? '🔇' : '🔈'}</button>
                   : <button className={`tiny${tr.hidden ? ' on' : ''}`} title="Hide" onClick={() => setTrack(tr.id, { hidden: !tr.hidden })}>{tr.hidden ? '🚫' : '👁'}</button>}
@@ -192,14 +220,19 @@ export default function Timeline() {
                   const m = c.mediaId ? TL.mediaOf(project, c.mediaId) : null;
                   const kfs = c.id === selection ? [...new Set(Object.values(c.keyframes || {}).flat().map((k) => k.t))] : [];
                   return (
-                    <div key={c.id} className={`clip c-${c.kind}${c.id === selection ? ' sel' : ''}${m?.missing ? ' missing' : ''}`} style={{ left: c.start * pps, width: w }}
+                    <div key={c.id} data-clip={c.id} className={`clip c-${c.kind}${c.id === selection ? ' sel' : ''}${m?.missing ? ' missing' : ''}`} style={{ left: c.start * pps, width: w }}
                       onPointerDown={(e) => onClipDown(e, c)} onPointerMove={onClipMove} onPointerUp={onClipUp} title={`${c.label || m?.name || ''}\n${short(c.start)} → ${short(TL.clipEnd(c))}`}>
+                      {c.kind !== 'effect' && c.effects?.some((x) => x.on !== false) && w > 18 && <span className="fxb" title={`${c.effects.length} effect(s)`}>fx</span>}
                       {w > 24 && <span className="clabel">{c.kind === 'text' ? c.text?.content?.replace(/\*/g, '') : c.label || m?.name}</span>}
                       {kfs.map((t) => <i key={t} className="kf" style={{ left: t * pps - 4 }} />)}
                       {Object.keys(c.keyframes || {}).length > 0 && c.id !== selection && w > 30 && <i className="kf-dot" />}
                     </div>
                   );
                 })}
+                {wins.filter((x) => x.trackId === tr.id).map((x) => (
+                  <div key={`tr-${x.b.id}`} className={`trans${x.b.id === selection ? ' sel' : ''}`} style={{ left: x.t0 * pps, width: Math.max(8, (x.t1 - x.t0) * pps) }} title={`${transitionById(x.type)?.name || x.type} · ${(x.t1 - x.t0).toFixed(2)} s (click to edit)`}
+                    onPointerDown={(e) => { e.stopPropagation(); editor.set({ selection: x.b.id, rightTab: 'inspector' }); }}>⋈</div>
+                ))}
               </div>
             </div>
           ))}

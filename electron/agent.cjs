@@ -18,6 +18,8 @@ How the editor works:
 - Position: x and y are the offset of the clip's centre from the canvas centre, in project pixels (positive y is down). scale 1 means "fitted inside the canvas"; 1.2 is a 20% zoom-in. rotation is in degrees. opacity is 0 to 1.
 - Keyframes animate x, y, scale, rotation or opacity. When you set keyframes you give timeline seconds; the editor converts them. ease is "linear", "ease" (smooth) or "hold" (a hard cut to the next value, like a jump zoom).
 - Text clips: the words, a preset ("caption", "title", "lower" for a lower third, "plain"), size (for a 1080-line canvas), colours. Wrap a word in asterisks, like *this*, to show it in the accent colour.
+- Effects: a clip can carry a stack of effects (Filter presets, Adjust, LUT files, Colour wash, Blur, Motion blur, RGB split, Vignette, Film grain, Sharpen, Glow), each with a strength (0 to 1 for colour effects; picture effects scale their amount, up to 2). An effect clip on an effect track applies its effects to everything on the tracks below it for its duration: use that for a look across many clips or a short flash or blur at a moment. Call list_library for the exact ids and parameters.
+- Transitions go into a clip: from the clip that ends where it starts on the same track (centred on the cut), or in from nothing. Ids come from list_library.
 - Imported projects often have a "Captions" track whose text is what the speaker says, with times. Use search_text to find when something is said.
 
 How to work:
@@ -33,7 +35,7 @@ const num = (d) => ({ type: 'number', description: d }), str = (d) => ({ type: '
 const TOOLS = [
   T('get_project', 'Summary of the project: canvas size, frame rate, duration, playhead, selected clip, tracks (id, kind, name, clip count) and media files.', {}),
   T('list_clips', 'List clips, sorted by start time. Filter by track, kind or time window. Returns id, track, kind, start, end, label or text, media name, in/out and which properties have keyframes.', {
-    track_id: str('Only this track'), kind: { type: 'string', enum: ['video', 'text', 'audio'] }, from: num('Window start (seconds)'), to: num('Window end (seconds)'), limit: { type: 'integer', description: 'Maximum clips to return (default 60)' },
+    track_id: str('Only this track'), kind: { type: 'string', enum: ['video', 'text', 'effect', 'audio'] }, from: num('Window start (seconds)'), to: num('Window end (seconds)'), limit: { type: 'integer', description: 'Maximum clips to return (default 60)' },
   }),
   T('search_text', 'Find text clips (captions, titles) whose words contain the query, case-insensitive. Use it to find when something is said.', { query: str('Words to look for'), limit: { type: 'integer' } }, ['query']),
   T('add_text', 'Add a text clip.', {
@@ -63,7 +65,19 @@ const TOOLS = [
   T('punch_in', 'Zoom into the main video between two times (a punch-in), across however many main-video clips that spans. ease "hold" is a hard cut in and out; "smooth" eases over 0.4 s.', {
     start: num('Timeline seconds'), end: num('Timeline seconds'), scale: num('e.g. 1.15'), focus_y: num('Which part stays in frame vertically: 0 top, 0.5 centre (default 0.3, about eye level)'), ease: { type: 'string', enum: ['hold', 'smooth'] }, track_id: str('Video track (default: the lowest video track)'),
   }, ['start', 'end', 'scale']),
-  T('add_track', 'Add an empty track.', { kind: { type: 'string', enum: ['video', 'text', 'audio'] }, name: str('Track name') }, ['kind']),
+  T('add_track', 'Add an empty track. An effect track holds effect clips that change every track below it.', { kind: { type: 'string', enum: ['video', 'text', 'effect', 'audio'] }, name: str('Track name') }, ['kind']),
+  T('list_library', 'The effects (with their parameters and ranges), filter presets, imported LUT files and transitions you can use.', {}),
+  T('add_effect', 'Add an effect to clips, or as a new effect clip (layer_start and layer_duration) that changes everything below it. type is an effect id from list_library; for a filter preset use type "filter" with params {"preset": id}; for a LUT file use type "lut" with params {"lut": id}. A clip keeps one Filter: a new one replaces it.', {
+    type: str('Effect id, e.g. "filter", "adjust", "blur", "vignette"'), clip_ids: { type: 'array', items: { type: 'string' }, description: 'Clips to add it to' },
+    layer_start: num('Timeline seconds: add as an effect clip starting here instead'), layer_duration: num('Seconds (effect clip)'),
+    strength: num('0 to 1 for colour effects; picture effects 0 to 2 (scales the amount)'), params: { type: 'object', description: 'Effect parameters, e.g. {"amount": 20} or {"saturation": -0.3, "contrast": 0.2}' },
+  }, ['type']),
+  T('edit_effect', 'Change or remove one effect on a clip (effect ids are in list_clips).', {
+    clip_id: str('Clip id'), effect_id: str('Effect id'), strength: num('New strength'), on: { type: 'boolean', description: 'Switch on or off' }, params: { type: 'object', description: 'Parameters to change' }, remove: { type: 'boolean' },
+  }, ['clip_id', 'effect_id']),
+  T('set_transition', 'Put a transition into a clip (from the clip that ends where it starts on the same track, or in from nothing), or remove it with type "none".', {
+    clip_id: str('The clip the transition leads into'), type: str('Transition id from list_library, or "none"'), duration: num('Seconds (default depends on the transition)'),
+  }, ['clip_id', 'type']),
   T('seek', 'Move the playhead so the person sees a moment.', { time: num('Timeline seconds') }, ['time']),
   T('get_frame', 'See the composed picture at a moment (a small JPEG of the preview).', { time: num('Timeline seconds') }, ['time']),
   T('undo', 'Undo the last change in the editor.', {}),

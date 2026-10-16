@@ -4,7 +4,8 @@ const path = require('node:path');
 const fs = require('node:fs');
 const { app, BrowserWindow, ipcMain, dialog, protocol, shell, Menu } = require('electron');
 const store = require('./store.cjs');
-const { mediaEntry, ProxyQueue } = require('./media.cjs');
+const { mediaEntry, ProxyQueue, ThumbQueue } = require('./media.cjs');
+const { importReel, isReel } = require('./import-reel.cjs');
 const { importPipeline } = require('./import-pipeline.cjs');
 const { exportProject } = require('./export.cjs');
 const { Agent, MODELS } = require('./agent.cjs');
@@ -12,9 +13,12 @@ const { scan } = require('./scan.cjs');
 const hyper = require('./hyperframes.cjs');
 
 const DEV_URL = process.env.CUTLINE_DEV_URL; // set by `npm run dev:app` to load Vite's dev server
+// a separate settings folder (and so a separate running copy), for trying a build next to the installed app
+if (process.env.CUTLINE_PROFILE) app.setPath('userData', process.env.CUTLINE_PROFILE);
 let win = null;
 const send = (ch, payload) => { if (win && !win.isDestroyed()) win.webContents.send(ch, payload); };
 const proxies = new ProxyQueue(send);
+const thumbs = new ThumbQueue(send);
 let ids = 0;
 const idGen = { next: (p) => `${p}_${Date.now().toString(36)}${(ids++).toString(36)}` };
 
@@ -41,8 +45,13 @@ function serveMedia(request) {
 
 // ── project files ──
 const cacheDirFor = (projectPath) => path.join(path.dirname(projectPath), path.basename(projectPath, '.cutline') + '.cutline-cache');
+// the file's modification time when this window last read or wrote it: a newer one on disk means
+// something else changed the project (another window, a script), and saving over it would lose that
+const known = new Map();
+const stamp = (p) => { try { known.set(p, fs.statSync(p).mtimeMs); } catch { /* not there */ } };
 function readProject(p) {
   const project = JSON.parse(fs.readFileSync(p, 'utf8'));
+  stamp(p);
   // media that moved or vanished is reported, not dropped
   for (const m of project.media) m.missing = !fs.existsSync(m.path);
   return project;
@@ -51,6 +60,7 @@ function writeProject(p, project) {
   const tmp = p + '.tmp';
   fs.writeFileSync(tmp, JSON.stringify(project));
   fs.renameSync(tmp, p);
+  stamp(p);
 }
 
 function createWindow() {
@@ -140,7 +150,34 @@ function registerIpc() {
     const r = await dialog.showSaveDialog(win, { title: 'Save project as', defaultPath: `${name || 'Untitled'}.cutline`, filters: [{ name: 'Cutline project', extensions: ['cutline'] }] });
     return r.canceled ? null : r.filePath;
   });
-  ipcMain.handle('project:save', (_, p, project) => { writeProject(p, project); store.addRecent(p); return true; });
+  let asking = null;
+  ipcMain.handle('project:save', async (_, p, project) => {
+    let disk = 0;
+    try { disk = fs.statSync(p).mtimeMs; } catch { /* new file */ }
+    const k = known.get(p);
+    if (k && disk > k + 1) {
+      if (asking) return { busy: true };
+      try {
+        asking = dialog.showMessageBox(win, {
+          type: 'warning', title: 'Project changed on disk', buttons: ['Keep both', 'Overwrite it', 'Open the changed file'], defaultId: 0, cancelId: 0, noLink: true,
+          message: `"${path.basename(p)}" was changed by another program since you opened it.`,
+          detail: 'Keep both: your version is saved as a copy next to it, and you carry on in the copy.\nOverwrite it: your version replaces the file on disk.\nOpen the changed file: your changes since the last save are dropped.',
+        });
+        const r = await asking;
+        if (r.response === 1) { writeProject(p, project); return { ok: true }; }
+        if (r.response === 2) return { reload: { path: p, project: readProject(p) } };
+        let q = p.replace(/\.cutline$/i, ' (my copy).cutline');
+        for (let i = 2; fs.existsSync(q); i++) q = p.replace(/\.cutline$/i, ` (my copy ${i}).cutline`);
+        writeProject(q, project);
+        store.addRecent(q);
+        store.write({ lastProject: q });
+        return { movedTo: q };
+      } finally { asking = null; }
+    }
+    writeProject(p, project);
+    store.addRecent(p);
+    return { ok: true };
+  });
   ipcMain.handle('recent:list', () => store.read().recent.filter((p) => fs.existsSync(p)));
   // a picture for the home page: the editor saves the composed frame; failing that, a frame of the main video
   ipcMain.handle('project:thumb', (_, p, b64) => { const d = cacheDirFor(p); fs.mkdirSync(d, { recursive: true }); fs.writeFileSync(path.join(d, 'thumb.jpg'), Buffer.from(b64, 'base64')); return true; });
@@ -218,6 +255,22 @@ function registerIpc() {
     return { media: out, errors };
   });
   ipcMain.handle('media:proxies', (_, projectPath, media) => { proxies.add(media.filter((m) => fs.existsSync(m.path)), cacheDirFor(projectPath)); return true; });
+  ipcMain.handle('media:thumbs', (_, projectPath, media) => { thumbs.add(media, cacheDirFor(projectPath)); return true; });
+
+  // LUT files (.cube) stay where they are; the project keeps their paths
+  ipcMain.handle('luts:import', async (_, paths) => {
+    if (!paths) {
+      const r = await dialog.showOpenDialog(win, { title: 'Import LUTs', properties: ['openFile', 'multiSelections'], filters: [{ name: '3D LUT', extensions: ['cube'] }] });
+      if (r.canceled) return [];
+      paths = r.filePaths;
+    }
+    return paths.map((f) => ({ path: f, name: path.basename(f).replace(/\.cube$/i, '') }));
+  });
+  ipcMain.handle('luts:read', (_, f) => {
+    if (!/\.cube$/i.test(f)) throw new Error('Only .cube LUT files can be read.');
+    if (fs.statSync(f).size > 40 * 1024 * 1024) throw new Error('That LUT file is too large.');
+    return fs.readFileSync(f, 'utf8');
+  });
 
   ipcMain.handle('pipeline:import', async (_, given) => {
     let dir = given;
@@ -228,7 +281,8 @@ function registerIpc() {
     }
     send('busy', { text: 'Reading the project…' });
     try {
-      const { project, report } = await importPipeline(dir, { ids: idGen });
+      // an Instagram reel from the older HTML reel editor (editor/project.json), or a talking-head-editor project
+      const { project, report } = isReel(dir) ? importReel(dir, { ids: idGen }) : await importPipeline(dir, { ids: idGen });
       let p = path.join(dir, `${path.basename(dir).replace(/[^\w .()-]+/g, '').trim() || 'project'}.cutline`);
       for (let i = 2; fs.existsSync(p); i++) p = path.join(dir, `${path.basename(dir).replace(/[^\w .()-]+/g, '').trim() || 'project'} ${i}.cutline`);
       writeProject(p, project);
@@ -243,7 +297,7 @@ function registerIpc() {
     const r = await dialog.showSaveDialog(win, { title: 'Export video', defaultPath: `${name || 'video'}.mp4`, filters: [{ name: 'MP4 video', extensions: ['mp4'] }] });
     return r.canceled ? null : r.filePath;
   });
-  ipcMain.handle('export:start', async (_, { project, projectPath, texts, out, opts }) => {
+  ipcMain.handle('export:start', async (_, { project, projectPath, texts, luts, plan, out, opts }) => {
     exportAbort = new AbortController();
     const dir = path.join(cacheDirFor(projectPath), 'text');
     fs.mkdirSync(dir, { recursive: true });
@@ -253,8 +307,18 @@ function registerIpc() {
       fs.writeFileSync(f, Buffer.from(t.data.replace(/^data:image\/png;base64,/, ''), 'base64'));
       textImages[id] = { path: f, width: t.width, height: t.height };
     }
+    // each clip's colour effects, as one LUT the renderer built
+    const lutDir = path.join(cacheDirFor(projectPath), 'luts');
+    fs.mkdirSync(lutDir, { recursive: true });
+    const lutFiles = {}, tableFile = {};
+    for (const [k, text] of Object.entries(luts?.tables || {})) {
+      const f = path.join(lutDir, `${String(k).replace(/[^\w-]/g, '_')}.cube`);
+      fs.writeFileSync(f, text);
+      tableFile[k] = f;
+    }
+    for (const [id, k] of Object.entries(luts?.of || {})) if (tableFile[k]) lutFiles[id] = tableFile[k];
     try {
-      const r = await exportProject({ project, textImages, out, opts: { ...opts, tempDir: cacheDirFor(projectPath) }, signal: exportAbort.signal, onProgress: (p) => send('export:progress', p) });
+      const r = await exportProject({ project, textImages, lutFiles, plan, out, opts: { ...opts, tempDir: cacheDirFor(projectPath) }, signal: exportAbort.signal, onProgress: (p) => send('export:progress', p) });
       return r;
     } finally { exportAbort = null; }
   });

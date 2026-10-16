@@ -20,10 +20,21 @@ it makes is an ordinary, undoable edit you can see on the timeline.
   transparency gets a transparent preview copy.
 - **Text**: title, caption, lower-third and plain styles; outline, box, shadow; `*word*` shows
   a word in the accent colour. What you see in the preview is exactly what is exported.
+- **Filters, LUTs and effects, each with a strength**: 18 built-in filters (Teal & orange,
+  Cinematic, Film fade, Noir…), your own 3D LUTs (`.cube`), Adjust (exposure, contrast,
+  highlights, shadows, saturation, vibrance, temperature, tint, fade), Colour wash, Blur, Motion
+  blur, RGB split, Vignette, Film grain, Sharpen and Glow. Put them on a clip, or on an **effect
+  clip** on an effect track, which changes everything below it for as long as it lasts (fade it
+  in and out, set its mix). The preview draws with WebGL using the same maths as the export.
+- **Transitions**: 24, including cross dissolve, dip to black, flash, whip, push, zoom, wipes,
+  circle and clock wipes, pixel dissolve. Drag one onto a cut, or pick it in the Inspector; set
+  its length. They use ffmpeg's xfade formulas in both the preview and the export.
+- **Media panel like CapCut's**: thumbnails and waveforms; click a file to play it in the viewer,
+  mark in and out (I / O), and add just that part to the timeline.
 - **Claude assistant**: chat in the side panel. It can read the project, find when something is
   said (from caption text), add text and media, move, trim, split and delete clips, set
-  keyframes, add punch-in zooms, and look at a frame to judge placement. The conversation is
-  saved with the project.
+  keyframes, add punch-in zooms, add and adjust effects, filters and transitions, and look at a
+  frame to judge placement. The conversation is saved with the project.
 - **Export**: MP4 (H.264 + AAC) at the project size, 1080p or 720p, from the original files.
   Uses the NVIDIA hardware encoder when there is one. Optional loudness levelling to −14 LUFS.
 - **Home page**: recent work with a thumbnail of each project, and a **scan of this computer**
@@ -74,6 +85,7 @@ What it cannot do: hear the audio, generate new footage or motion graphics, or e
 | Ctrl + S, Ctrl + E | Save, export |
 | Ctrl + H | Home |
 | Ctrl + wheel | Zoom the timeline |
+| In the media viewer: Space, I, O, Enter, Esc | Play, mark in, mark out, add to the timeline, back |
 
 ## Files
 
@@ -95,6 +107,10 @@ On Windows 11 (RTX 4060 Laptop, 16 GB RAM):
 - The home page: thumbnails, and a scan of three drives (37,860 folders in about 9 seconds).
 - The installer: a silent install into a chosen folder, the installed app opening the last
   project and exporting with its bundled ffmpeg.
+- Effects and transitions: a 32-second vertical reel rebuilt with LUTs, cut blurs, RGB split, a
+  flash, sharpen, vignette and grain, compared frame by frame with the same reel rendered
+  directly with ffmpeg (preview and export); whip, circle and from-nothing text transitions,
+  glow and vignette on text, exported and compared with the preview.
 
 Not tested yet:
 
@@ -108,7 +124,8 @@ Not tested yet:
 
 - Windows only.
 - Opacity keyframes play in the preview but are not exported yet (fades and constant opacity are).
-- No transitions, effects or colour tools yet.
+- Effect strength is set per effect, not animated with keyframes (fade an effect clip instead).
+- No frame blending or motion-interpolated slow motion; speed changes repeat or drop frames.
 - Preview copies of long 4K files take minutes; clips play slowly until theirs is ready.
 - Text uses fonts installed on your computer.
 

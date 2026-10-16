@@ -53,6 +53,7 @@ export default function App() {
         const p = editor.get().project;
         if (p?.media.some((m) => m.id === id && m.proxy !== proxy)) quiet({ ...p, media: p.media.map((m) => (m.id === id ? { ...m, proxy } : m)) });
       }),
+      api.on('media:thumb', ({ id, file }) => editor.set({ thumbs: { ...(editor.get().thumbs || {}), [id]: api.media.url(file) } })),
       api.on('media:proxy-error', ({ id, error }) => toast(`Preview copy failed: ${error.slice(0, 160)}`, 'error')),
       api.on('media:queue', (q) => editor.set({ proxyQueue: q.busy ? q : null })),
       api.on('busy', (b) => editor.set({ busy: b })),

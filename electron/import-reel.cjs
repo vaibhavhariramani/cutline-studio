@@ -15,7 +15,7 @@ function importReel(dir, { ids }) {
   const ed = path.join(dir, 'editor');
   const P = JSON.parse(fs.readFileSync(path.join(ed, 'project.json'), 'utf8'));
   const W = P.width || 1080, H = P.height || 1920;
-  const report = { clips: 0, overlays: 0, sounds: 0, extraMedia: 0, missing: [] };
+  const report = { kind: 'reel', clips: 0, overlays: 0, sounds: 0, extraMedia: 0, missing: [] };
   const media = [], byOld = new Map(), byPath = new Map();
   const add = (file) => {
     if (byPath.has(file)) return byPath.get(file);
@@ -114,7 +114,7 @@ function importReel(dir, { ids }) {
   return {
     project: {
       version: 1, name: P.name || path.basename(dir), createdAt: new Date().toISOString(),
-      settings: { width: W, height: H, fps: P.fps || 30, background: '#000000' },
+      settings: { width: W, height: H, fps: P.fps || 30, background: '#000000', textRef: 'short' },
       media, tracks, clips, chat: [], agentMessages: [], view: { pxPerSec: 80, playhead: 0 },
       reel: { dir },
     },

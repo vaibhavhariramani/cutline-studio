@@ -1,31 +1,84 @@
-// The preview: composes the frame under the playhead from the clips on the timeline.
+// The preview: composes the frame under the playhead from the clips on the timeline, with WebGL
+// (lib/gl.js), so effects, filters and transitions look as they will in the export.
 // Videos play from their preview copies; the clock in playback.js leads and the elements follow.
+// Each clip has its own (hidden) video element, mounted a little before it starts.
 // Drag the selected clip to move it, drag its corner to scale it, scroll over it to scale it.
 // With keyframes on a property, these gestures set a keyframe at the playhead.
-import { useEffect, useLayoutEffect, useRef, useState } from 'react';
-import { editor, clock, preview, commitFrom } from '../store.js';
+// When a file in the media panel is opened, the source viewer takes the preview's place.
+import { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
+import { editor, clock, preview, commitFrom, toast } from '../store.js';
 import * as TL from '../shared/timeline.js';
-import { baseSize } from '../actions.js';
-import { toggle, step, seek } from '../playback.js';
+import { pictureFx } from '../shared/effects.js';
+import { baseSize, addMediaClip } from '../actions.js';
+import { toggle, step, seek, pause } from '../playback.js';
 import { tc } from '../lib/format.js';
+import { Compositor } from '../lib/gl.js';
+import { lutSpec, onLutLoaded } from '../lib/luts.js';
 
 const api = window.cutline;
 const srcOf = (m) => api.media.url(m.proxy || m.path);
+const PREROLL = 1.5;
 
-// what is visible at time t, bottom first, with each clip's box in project pixels
-export function layers(p, t) {
-  const out = [];
-  p.tracks.forEach((tr, ti) => {
-    if (tr.kind === 'audio' || tr.hidden) return;
+// images (stills and text bitmaps) by url
+const images = new Map();
+let redraw = () => {};
+function imageEl(url) {
+  let im = images.get(url);
+  if (!im) {
+    im = new Image();
+    if (!url.startsWith('data:')) im.crossOrigin = 'anonymous'; // WebGL needs it for files served by cutline-media://
+    im.onload = () => redraw();
+    im.src = url;
+    images.set(url, im);
+    if (images.size > 600) images.delete(images.keys().next().value);
+  }
+  return im;
+}
+
+// when each clip is drawn: its own time, plus the parts of transitions it takes part in
+function drawRange(c, wins) {
+  let s = c.start, e = TL.clipEnd(c);
+  for (const w of wins) { if (w.b === c) s = Math.min(s, w.t0); if (w.a === c) e = Math.max(e, w.t1); }
+  return [s, e];
+}
+
+// what to draw at time t, bottom first
+export function framePlan(p, t, elOf, wins = TL.transitionWindows(p)) {
+  const items = [], vis = [];
+  const short = Math.min(p.settings.width, p.settings.height);
+  const layerOf = (c) => {
+    const tl = Math.max(0, Math.min(TL.clipDuration(c), t - c.start));
+    const tf = TL.transformAt(c, tl), b = baseSize(p, c), m = c.mediaId ? TL.mediaOf(p, c.mediaId) : null;
+    const el = c.kind === 'text' ? imageEl(b.bitmap.url) : m?.kind === 'image' ? imageEl(srcOf(m)) : elOf(c);
+    const spec = lutSpec(p, c.effects);
+    return { type: 'layer', c, m, el, tf, bw: b.w, bh: b.h, w: b.w * tf.scale, h: b.h * tf.scale, cx: p.settings.width / 2 + tf.x, cy: p.settings.height / 2 + tf.y,
+      scale: tf.scale, rotation: tf.rotation, opacity: tf.opacity, lutSpec: spec, fx: pictureFx(c.effects) };
+  };
+  for (const tr of p.tracks) {
+    if (tr.kind === 'audio' || tr.hidden) continue;
+    if (tr.kind === 'effect') {
+      for (const c of p.clips) {
+        if (c.trackId !== tr.id || !(c.start <= t + 1e-6 && TL.clipEnd(c) > t + 1e-6)) continue;
+        const tf = TL.transformAt(c, t - c.start);
+        items.push({ type: 'adjust', c, lutSpec: lutSpec(p, c.effects), fx: pictureFx(c.effects), mix: tf.opacity });
+      }
+      continue;
+    }
+    const w = wins.find((x) => x.trackId === tr.id && t >= x.t0 - 1e-6 && t < x.t1 - 1e-6);
+    if (w) {
+      const a = w.a && layerOf(w.a), b = layerOf(w.b);
+      items.push({ type: 'transition', kind: w.type, p: Math.max(0, Math.min(1, 1 - (t - w.t0) / (w.t1 - w.t0))), a, b, shortSide: short });
+      if (a) vis.push(a); vis.push(b);
+    }
     for (const c of p.clips) {
-      if (c.trackId !== tr.id || !(c.start <= t + 1e-6 && TL.clipEnd(c) > t + 1e-6)) continue;
+      if (c.trackId !== tr.id || c.kind === 'effect' || (w && (c === w.a || c === w.b)) || !(c.start <= t + 1e-6 && TL.clipEnd(c) > t + 1e-6)) continue;
       const m = c.mediaId ? TL.mediaOf(p, c.mediaId) : null;
       if (c.kind !== 'text' && (!m || m.kind === 'audio')) continue;
-      const tl = t - c.start, tf = TL.transformAt(c, tl), b = baseSize(p, c);
-      out.push({ c, m, ti, tf, w: b.w * tf.scale, h: b.h * tf.scale, bw: b.w, bh: b.h, bitmap: b.bitmap, cx: p.settings.width / 2 + tf.x, cy: p.settings.height / 2 + tf.y });
+      const L = layerOf(c);
+      items.push(L); vis.push(L);
     }
-  });
-  return out;
+  }
+  return { items, vis };
 }
 
 function setProp(p, clip, prop, v, tl) {
@@ -38,12 +91,20 @@ let snapshotImpl = null;
 export const snapshot = (t) => (snapshotImpl ? snapshotImpl(t) : Promise.reject(new Error('preview not ready')));
 
 export default function Preview() {
+  const viewer = editor.use((s) => s.viewer);
+  return viewer ? <SourceViewer key={viewer.mediaId} mediaId={viewer.mediaId} /> : <Composition />;
+}
+
+function Composition() {
   const project = editor.use((s) => s.project);
   const selection = editor.use((s) => s.selection);
   const { t, playing } = clock.use();
-  const box = useRef(null), els = useRef(new Map());
+  const box = useRef(null), canvas = useRef(null), comp = useRef(null), els = useRef(new Map());
   const [size, setSize] = useState({ w: 640, h: 360 });
+  const [glError, setGlError] = useState(null);
+  const [, bump] = useState(0);
   const W = project.settings.width, H = project.settings.height, fps = project.settings.fps;
+  const wins = useMemo(() => TL.transitionWindows(project), [project]);
 
   useLayoutEffect(() => {
     const ro = new ResizeObserver(([e]) => {
@@ -55,13 +116,23 @@ export default function Preview() {
     return () => ro.disconnect();
   }, [W, H]);
   const sk = size.w / W;
+  useEffect(() => { redraw = () => bump((n) => n + 1); return onLutLoaded(() => bump((n) => n + 1)); }, []);
 
-  const vis = layers(project, t);
-  // audio clips that are on, or about to be (mounted early so they start on time)
+  // the video clips to keep loaded: drawn now, or about to be
+  const videos = project.clips.filter((c) => {
+    if (c.kind !== 'video') return false;
+    const m = TL.mediaOf(project, c.mediaId), tr = TL.trackOf(project, c.trackId);
+    if (!m || m.kind !== 'video' || tr?.hidden) return false;
+    const [s, e] = drawRange(c, wins);
+    return s <= t + PREROLL && e > t;
+  });
   const audible = project.clips.filter((c) => {
     const tr = TL.trackOf(project, c.trackId);
-    return tr?.kind === 'audio' && !tr.muted && c.start <= t + 1.5 && TL.clipEnd(c) > t;
+    return tr?.kind === 'audio' && !tr.muted && c.start <= t + PREROLL && TL.clipEnd(c) > t;
   });
+  const elOf = (c) => els.current.get(`v:${c.id}`) || null;
+  const plan = framePlan(project, t, elOf, wins);
+  const vis = plan.vis;
 
   // keep every media element on the clock
   useEffect(() => {
@@ -69,14 +140,17 @@ export default function Preview() {
       if (!el || !el.dataset.clip) continue;
       const c = project.clips.find((x) => x.id === el.dataset.clip);
       if (!c) continue;
-      const active = c.start <= t + 1e-6 && TL.clipEnd(c) > t;
-      const want = TL.sourceTimeAt(c, Math.max(c.start, t));
-      const tr = TL.trackOf(project, c.trackId);
-      const m = TL.mediaOf(project, c.mediaId);
-      el.muted = !active || tr?.muted || !(c.volume > 0) || m?.hasAudio === false;
+      const m = TL.mediaOf(project, c.mediaId), tr = TL.trackOf(project, c.trackId);
+      const [s, e] = el.tagName === 'VIDEO' ? drawRange(c, wins) : [c.start, TL.clipEnd(c)];
+      const active = s <= t + 1e-6 && e > t;
+      const maxT = Math.max(0, (m?.duration || 0) - 0.04);
+      const want = Math.max(0, Math.min(maxT, TL.sourceTimeAt(c, Math.max(s, t))));
+      const ownTime = c.start <= t + 1e-6 && TL.clipEnd(c) > t; // only its own part makes sound
+      el.muted = !ownTime || tr?.muted || !(c.volume > 0) || m?.hasAudio === false;
       el.volume = Math.max(0, Math.min(1, c.volume ?? 1));
       if (el.readyState < 1) continue;
-      if (playing && active) {
+      const frozen = TL.sourceTimeAt(c, t) < 0 || TL.sourceTimeAt(c, t) > maxT; // a transition holds the first or last frame
+      if (playing && active && !frozen) {
         el.playbackRate = c.speed || 1;
         if (el.paused) { el.currentTime = want; el.play().catch(() => {}); } else if (Math.abs(el.currentTime - want) > 0.25) el.currentTime = want;
       } else {
@@ -86,30 +160,47 @@ export default function Preview() {
     }
   });
 
-  // ── composing a still for the assistant ──
+  // ── draw ──
+  const dpr = Math.min(2, window.devicePixelRatio || 1);
+  const cw = Math.max(2, Math.min(W, Math.round(size.w * dpr))), ch = Math.max(2, Math.round((cw * H) / W));
+  const bg = useMemo(() => { const n = parseInt((project.settings.background || '#000000').slice(1), 16); return [(n >> 16 & 255) / 255, (n >> 8 & 255) / 255, (n & 255) / 255]; }, [project.settings.background]);
+  const draw = (pl) => {
+    const cv = canvas.current;
+    if (!cv) return;
+    try {
+      if (!comp.current) comp.current = new Compositor(cv);
+      const C = comp.current;
+      const resolve = (it) => (it ? { ...it, lut: it.lutSpec ? C.lutFor(it.lutSpec.key, it.lutSpec.build) : null } : it);
+      const items = pl.items.map((it) => (it.type === 'transition' ? { ...it, a: resolve(it.a), b: resolve(it.b) } : resolve(it)));
+      C.render(items, { projectW: W, bg });
+    } catch (e) { setGlError(String(e.message || e)); }
+  };
+  useEffect(() => { if (canvas.current) { canvas.current.width = cw; canvas.current.height = ch; } }, [cw, ch]);
+  useEffect(() => { draw(plan); });
+  // a paused video that finished seeking needs a new frame
+  const onFrame = () => { if (!clock.get().playing) bump((n) => n + 1); };
+
+  // ── composing a still for the assistant and the home page ──
   snapshotImpl = async (time) => {
     clock.set({ t: time, playing: false });
-    await new Promise((r) => setTimeout(r, 120));
-    const waits = [...els.current.values()].filter((el) => el && el.tagName === 'VIDEO' && el.seeking).map((el) => new Promise((r) => { el.addEventListener('seeked', r, { once: true }); setTimeout(r, 1500); }));
-    await Promise.all(waits);
-    const cw = 768, ch = Math.round((cw * H) / W), k = cw / W;
-    const cv = document.createElement('canvas');
-    cv.width = cw; cv.height = ch;
-    const g = cv.getContext('2d');
-    g.fillStyle = project.settings.background || '#000';
-    g.fillRect(0, 0, cw, ch);
-    for (const L of layers(editor.get().project, time)) {
-      const el = L.c.kind === 'text' ? null : els.current.get(keyOf(L.c));
-      const img = L.c.kind === 'text' ? await loadImg(L.bitmap.url) : el;
-      if (!img) continue;
-      g.save();
-      g.globalAlpha = Math.max(0, Math.min(1, L.tf.opacity));
-      g.translate(L.cx * k, L.cy * k);
-      g.rotate((L.tf.rotation * Math.PI) / 180);
-      try { g.drawImage(img, (-L.w / 2) * k, (-L.h / 2) * k, L.w * k, L.h * k); } catch { /* not decodable yet */ }
-      g.restore();
-    }
-    return cv.toDataURL('image/jpeg', 0.82).split(',')[1];
+    // wait until every video drawn at that time shows the right frame (a new one loads, then seeks)
+    const p = editor.get().project;
+    const ws = TL.transitionWindows(p);
+    const settled = () => p.clips.every((c) => {
+      const el = els.current.get(`v:${c.id}`);
+      if (!el) return true;
+      const [s, e] = drawRange(c, ws);
+      if (!(s <= time + 1e-6 && e > time)) return true;
+      const m = TL.mediaOf(p, c.mediaId);
+      const want = Math.max(0, Math.min(Math.max(0, (m?.duration || 0) - 0.04), TL.sourceTimeAt(c, time)));
+      return el.readyState >= 2 && !el.seeking && Math.abs(el.currentTime - want) < 1 / fps;
+    });
+    for (let i = 0, ok = 0; i < 80 && ok < 2; i++) { await new Promise((r) => setTimeout(r, 75)); ok = settled() ? ok + 1 : 0; }
+    draw(framePlan(p, time, elOf));
+    const out = document.createElement('canvas');
+    out.width = 768; out.height = Math.round((768 * H) / W);
+    out.getContext('2d').drawImage(canvas.current, 0, 0, out.width, out.height);
+    return out.toDataURL('image/jpeg', 0.82).split(',')[1];
   };
 
   // ── gestures on the selected clip ──
@@ -160,19 +251,20 @@ export default function Preview() {
     <div className="preview">
       <div className="preview-box" ref={box}>
         <div className="stage" style={{ width: size.w, height: size.h, background: project.settings.background }} onPointerDown={onDown} onPointerMove={onMove} onPointerUp={onUp} onWheel={onWheel}>
-          {vis.map((L) => {
-            const style = { left: (L.cx - L.bw / 2) * sk, top: (L.cy - L.bh / 2) * sk, width: L.bw * sk, height: L.bh * sk, opacity: L.tf.opacity, transform: `scale(${L.tf.scale}) rotate(${L.tf.rotation}deg)`, zIndex: L.ti };
-            if (L.c.kind === 'text') return <img key={L.c.id} className="layer" src={L.bitmap.url} style={style} draggable={false} alt="" />;
-            if (L.m.kind === 'image') return <img key={L.c.id} className="layer" src={srcOf(L.m)} style={style} draggable={false} alt="" />;
-            const key = keyOf(L.c);
-            return <video key={key} ref={(el) => (el ? els.current.set(key, el) : els.current.delete(key))} data-clip={L.c.id} className="layer" src={srcOf(L.m)} style={style} preload="auto" crossOrigin="anonymous" playsInline />;
-          })}
-          {audible.map((c) => {
-            const m = TL.mediaOf(project, c.mediaId);
-            if (!m) return null;
-            const key = `a:${c.id}`;
-            return <audio key={key} ref={(el) => (el ? els.current.set(key, el) : els.current.delete(key))} data-clip={c.id} src={srcOf(m)} preload="auto" />;
-          })}
+          <canvas ref={canvas} className="gl" style={{ width: size.w, height: size.h }} />
+          {glError && <div className="gl-error">{glError}</div>}
+          <div className="media-pool" aria-hidden>
+            {videos.map((c) => {
+              const m = TL.mediaOf(project, c.mediaId), key = `v:${c.id}`;
+              return <video key={key} ref={(el) => (el ? els.current.set(key, el) : els.current.delete(key))} data-clip={c.id} src={srcOf(m)} preload="auto" crossOrigin="anonymous" playsInline onSeeked={onFrame} onLoadedData={onFrame} onLoadedMetadata={onFrame} />;
+            })}
+            {audible.map((c) => {
+              const m = TL.mediaOf(project, c.mediaId);
+              if (!m) return null;
+              const key = `a:${c.id}`;
+              return <audio key={key} ref={(el) => (el ? els.current.set(key, el) : els.current.delete(key))} data-clip={c.id} src={srcOf(m)} preload="auto" />;
+            })}
+          </div>
           {sel && (
             <div className="sel-box" style={{ left: (sel.cx - sel.w / 2) * sk, top: (sel.cy - sel.h / 2) * sk, width: sel.w * sk, height: sel.h * sk, transform: `rotate(${sel.tf.rotation}deg)` }}>
               <div className="handle" data-handle="1" />
@@ -192,9 +284,98 @@ export default function Preview() {
   );
 }
 
-const keyOf = (c) => (c.kind === 'video' ? `v:${c.trackId}:${c.mediaId}` : c.id);
-const imgCache = new Map();
-function loadImg(url) {
-  if (imgCache.has(url)) return Promise.resolve(imgCache.get(url));
-  return new Promise((res) => { const i = new Image(); i.onload = () => { imgCache.set(url, i); res(i); }; i.onerror = () => res(null); i.src = url; });
+// ── the source viewer: a file from the media panel, with its own player, in and out points ──
+function SourceViewer({ mediaId }) {
+  const project = editor.use((s) => s.project);
+  const m = TL.mediaOf(project, mediaId);
+  const el = useRef(null);
+  const [st, setSt] = useState({ t: 0, playing: false });
+  const [inOut, setInOut] = useState({ in: null, out: null });
+  const thumb = editor.use((s) => s.thumbs?.[mediaId]);
+  const close = () => editor.set({ viewer: null });
+  const dur = m?.kind === 'image' ? 5 : m?.duration || 0;
+  const fps = m?.fps || project.settings.fps;
+  useEffect(() => { pause(); }, []);
+  useEffect(() => {
+    if (!el.current || m?.kind === 'image') return;
+    let raf = 0;
+    const tick = () => { const v = el.current; if (v) setSt({ t: v.currentTime, playing: !v.paused }); raf = requestAnimationFrame(tick); };
+    raf = requestAnimationFrame(tick);
+    return () => cancelAnimationFrame(raf);
+  }, [m?.kind]);
+  const go = (x) => { if (el.current) el.current.currentTime = Math.max(0, Math.min(dur, x)); };
+  const play = () => { const v = el.current; if (!v) return; if (v.paused) { if (inOut.out != null && v.currentTime >= inOut.out - 0.02) v.currentTime = inOut.in ?? 0; v.play().catch(() => {}); } else v.pause(); };
+  useEffect(() => {
+    const v = el.current;
+    if (!v || inOut.out == null) return;
+    if (st.playing && st.t >= inOut.out) v.pause();
+  }, [st, inOut.out]);
+  const add = () => {
+    const a = inOut.in ?? 0, b = inOut.out ?? dur;
+    try { addMediaClip(m.id, clock.get().t, undefined, m.kind === 'image' ? {} : { in: Math.min(a, b), out: Math.max(a, b) }); toast(`Added ${m.name} at the playhead`); close(); } catch (e) { toast(e.message, 'error'); }
+  };
+  useEffect(() => {
+    const onKey = (e) => {
+      const tag = e.target.tagName;
+      if (tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT') return;
+      const k = e.key.toLowerCase();
+      let used = true;
+      if (k === ' ') play();
+      else if (k === 'i') { const now = el.current?.currentTime ?? 0; setInOut((s) => ({ ...s, in: now })); }
+      else if (k === 'o') { const now = el.current?.currentTime ?? dur; setInOut((s) => ({ ...s, out: now })); }
+      else if (k === 'escape') close();
+      else if (k === 'arrowleft') go((el.current?.currentTime || 0) - (e.shiftKey ? 1 : 1 / fps));
+      else if (k === 'arrowright') go((el.current?.currentTime || 0) + (e.shiftKey ? 1 : 1 / fps));
+      else if (k === 'enter') add();
+      else used = false;
+      if (used) { e.preventDefault(); e.stopImmediatePropagation(); }
+    };
+    window.addEventListener('keydown', onKey, true);
+    return () => window.removeEventListener('keydown', onKey, true);
+  });
+  if (!m) return <div className="preview"><div className="preview-box"><p className="dim">That file is no longer in the project.</p><button onClick={close}>Back to the timeline</button></div></div>;
+  const a = inOut.in, b = inOut.out;
+  return (
+    <div className="preview viewer">
+      <div className="viewer-head">
+        <span className="badge b-video">{m.kind}</span>
+        <b className="vname" title={m.path}>{m.name}</b>
+        <span className="dim small">{m.width ? `${m.width}×${m.height}` : ''}{m.fps ? ` · ${Math.round(m.fps * 100) / 100} fps` : ''}{m.kind !== 'image' ? ` · ${tc(dur, fps)}` : ''}{m.codec ? ` · ${m.codec}` : ''}</span>
+        <span className="grow" />
+        <button className="ghost" onClick={close} title="Back to the timeline (Esc)">✕ Timeline</button>
+      </div>
+      <div className="preview-box viewer-box">
+        {m.kind === 'video' && <video ref={el} src={srcOf(m)} className="viewer-media" preload="auto" crossOrigin="anonymous" playsInline onClick={play} />}
+        {m.kind === 'audio' && <div className="viewer-audio">{thumb ? <img src={thumb} alt="" /> : <div className="dim">♪</div>}<audio ref={el} src={srcOf(m)} preload="auto" /></div>}
+        {m.kind === 'image' && <img src={srcOf(m)} className="viewer-media" alt="" />}
+      </div>
+      {m.kind !== 'image' && (
+        <div className="viewer-scrub">
+          <div className="scrub-track" onPointerDown={(e) => {
+            const r = e.currentTarget.getBoundingClientRect();
+            const at = (ev) => go(((ev.clientX - r.left) / r.width) * dur);
+            at(e);
+            const mv = (ev) => at(ev), up = () => { window.removeEventListener('pointermove', mv); window.removeEventListener('pointerup', up); };
+            window.addEventListener('pointermove', mv); window.addEventListener('pointerup', up);
+          }}>
+            {(a != null || b != null) && <div className="scrub-range" style={{ left: `${((a ?? 0) / dur) * 100}%`, width: `${(((b ?? dur) - (a ?? 0)) / dur) * 100}%` }} />}
+            <div className="scrub-head" style={{ left: `${(st.t / Math.max(0.001, dur)) * 100}%` }} />
+          </div>
+        </div>
+      )}
+      <div className="transport">
+        {m.kind !== 'image' && <>
+          <button className="ghost" title="Back one frame (←)" onClick={() => go(st.t - 1 / fps)}>⏮</button>
+          <button className="play" title="Play / pause (Space)" onClick={play}>{st.playing ? '❚❚' : '▶'}</button>
+          <button className="ghost" title="Forward one frame (→)" onClick={() => go(st.t + 1 / fps)}>⏭</button>
+          <span className="time">{tc(st.t, fps)}</span>
+          <button className="ghost small" title="Mark in (I)" onClick={() => setInOut((s) => ({ ...s, in: st.t }))}>[ In{a != null ? ` ${tc(a, fps)}` : ''}</button>
+          <button className="ghost small" title="Mark out (O)" onClick={() => setInOut((s) => ({ ...s, out: st.t }))}>Out{b != null ? ` ${tc(b, fps)}` : ''} ]</button>
+          {(a != null || b != null) && <button className="ghost small" onClick={() => setInOut({ in: null, out: null })}>Clear</button>}
+        </>}
+        <span className="grow" />
+        <button className="primary" onClick={add} title="Add to the timeline at the playhead (Enter)">+ Add {a != null || b != null ? `${tc(Math.abs((b ?? dur) - (a ?? 0)), fps)} ` : ''}to timeline</button>
+      </div>
+    </div>
+  );
 }
