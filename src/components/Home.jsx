@@ -3,7 +3,7 @@
 // imported, Hyperframes projects and folders worked on with Claude Code).
 import { useEffect, useMemo, useState } from 'react';
 import { toast } from '../store.js';
-import { newProject, openProject, importPipeline, setProject } from '../actions.js';
+import { newProject, openProject, importPipeline, setProject, openHyperframes } from '../actions.js';
 import { short } from '../lib/format.js';
 
 const api = window.cutline;
@@ -18,7 +18,7 @@ const when = (ms) => {
 const GROUPS = [
   ['cutline', 'Cutline projects', 'Open in the editor'],
   ['pipeline', 'Talking-head projects', 'Made with the talking-head-editor pipeline: import them as an editable timeline'],
-  ['hyperframes', 'Hyperframes projects', 'Motion-graphics projects'],
+  ['hyperframes', 'Hyperframes projects', 'Motion graphics: opens the rendered video in the editor'],
   ['claude', 'Claude Code workspaces', 'Folders you have worked on with Claude Code'],
 ];
 
@@ -59,6 +59,7 @@ export default function Home({ openSettings }) {
           <button className="primary big" onClick={newProject}>＋ New project</button>
           <button className="big" onClick={() => openProject()}>Open project…</button>
           <button className="big" onClick={() => importPipeline()}>Import talking-head project…</button>
+          <button className="big" onClick={() => openHyperframes()}>Open Hyperframes project…</button>
         </div>
 
         {tab === 'recent' && (
@@ -114,6 +115,7 @@ export default function Home({ openSettings }) {
                           <div className="ri-btns">
                             {x.type === 'cutline' && <button className="primary" onClick={() => openProject(x.path)}>Open</button>}
                             {x.type === 'pipeline' && (existing ? <button className="primary" onClick={() => openProject(existing.path)}>Open</button> : <button className="primary" onClick={() => importFolder(x.path)}>Import</button>)}
+                            {x.type === 'hyperframes' && <button className="primary" onClick={() => openHyperframes(x.path)} title="Opens the project's rendered video in the editor">Open in editor</button>}
                             {x.type === 'pipeline' && existing && <button onClick={() => importFolder(x.path)} title="Make a fresh timeline from the pipeline's files">Import again</button>}
                             {x.exists !== false && <button onClick={() => (x.type === 'cutline' ? api.shell.reveal(x.path) : api.shell.open(x.path))}>{x.type === 'cutline' ? 'Show in folder' : 'Open folder'}</button>}
                           </div>

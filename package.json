@@ -13,7 +13,8 @@
     "start": "vite build && electron .",
     "dist": "vite build && electron-builder --win nsis",
     "dev:app": "vite build && electron .",
-    "dist:signed": "vite build && electron-builder --win nsis --config.win.signtoolOptions.certificateSubjectName=\"%CSC_NAME%\""
+    "dist:signed": "vite build && electron-builder --win nsis --config.win.signtoolOptions.certificateSubjectName=\"%CSC_NAME%\"",
+    "dist:store": "vite build && node scripts/dist-store.cjs"
   },
   "dependencies": {
     "@anthropic-ai/sdk": "^0.135.0",
@@ -86,6 +87,21 @@
         "description": "Cutline Studio project",
         "icon": "build/icon.ico"
       }
-    ]
+    ],
+    "appx": {
+      "applicationId": "CutlineStudio",
+      "displayName": "Cutline Studio",
+      "backgroundColor": "#151B21",
+      "languages": [
+        "en-US"
+      ],
+      "showNameOnTiles": false,
+      "minVersion": "10.0.17763.0",
+      "maxVersionTested": "10.0.26100.0",
+      "capabilities": [
+        "runFullTrust"
+      ],
+      "artifactName": "Cutline-Studio-${version}.${ext}"
+    }
   }
 }

@@ -17,6 +17,8 @@ contextBridge.exposeInMainWorld('cutline', {
     forget: (p) => ipcRenderer.invoke('recent:forget', p),
     thumb: (p, b64) => ipcRenderer.invoke('project:thumb', p, b64),
     importPipeline: (dir) => ipcRenderer.invoke('pipeline:import', dir),
+    openHyperframes: (dir, chosen) => ipcRenderer.invoke('hyperframes:open', dir, chosen),
+    chooseVideo: (dir) => ipcRenderer.invoke('dialog:video', dir),
   },
   media: {
     import: (projectPath, paths) => ipcRenderer.invoke('media:import', projectPath, paths),

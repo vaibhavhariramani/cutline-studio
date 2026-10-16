@@ -1,7 +1,7 @@
 import { useEffect, useState } from 'react';
 import { editor, clock, undo, redo, quiet, commit, toast } from './store.js';
 import * as TL from './shared/timeline.js';
-import { save, newProject, openProject, importPipeline, importMedia, splitAtPlayhead, deleteSelection, setProject, goHome, saveThumb } from './actions.js';
+import { save, newProject, openProject, importPipeline, importMedia, splitAtPlayhead, deleteSelection, setProject, goHome, saveThumb, openHyperframes } from './actions.js';
 import { toggle, step, seek } from './playback.js';
 import { runTool } from './agentTools.js';
 import Preview from './components/Preview.jsx';
@@ -43,7 +43,7 @@ export default function App() {
       api.on('menu', (cmd) => {
         const has = Boolean(editor.get().project);
         if (cmd === 'home') { if (has) goHome(); }
-        else if (cmd === 'new') newProject(); else if (cmd === 'open') openProject(); else if (cmd === 'import-pipeline') importPipeline();
+        else if (cmd === 'new') newProject(); else if (cmd === 'open') openProject(); else if (cmd === 'import-pipeline') importPipeline(); else if (cmd === 'open-hyperframes') openHyperframes();
         else if (cmd === 'settings') editor.set({ modal: { type: 'settings' } }); else if (cmd === 'shortcuts') editor.set({ modal: { type: 'shortcuts' } });
         else if (!has) return;
         else if (cmd === 'import-media') importMedia(); else if (cmd === 'save') saveThumb().then(save).then(() => toast('Saved'));

@@ -66,6 +66,25 @@ export async function importPipeline() {
   try { const r = await api.project.importPipeline(); if (r) setProject(r, r.report); } catch (e) { toast(e.message, 'error'); }
 }
 
+// a Hyperframes project opens as its rendered video
+export async function openHyperframes(dir) {
+  try {
+    let r = await api.project.openHyperframes(dir);
+    if (r?.needRender) {
+      const ok = confirm(`No rendered video was found for this Hyperframes project.
+
+Render it first (in the project folder: npx hyperframes render), or press OK to choose the rendered video yourself.`);
+      if (!ok) return;
+      const file = await api.project.chooseVideo(r.dir);
+      if (!file) return;
+      r = await api.project.openHyperframes(r.dir, file);
+    }
+    if (!r) return;
+    setProject(r);
+    if (r.render) toast(`Opened the render ${r.render.split(/[\/]/).pop()}${r.others?.length ? ` (${r.others.length} other render(s) found)` : ''}`);
+  } catch (e) { toast(String(e.message || e).replace(/^Error invoking remote method '[^']+': (Error: )?/, ''), 'error'); }
+}
+
 export async function importMedia(paths) {
   const s = editor.get();
   if (!s.project) return [];

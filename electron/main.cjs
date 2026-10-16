@@ -9,6 +9,7 @@ const { importPipeline } = require('./import-pipeline.cjs');
 const { exportProject } = require('./export.cjs');
 const { Agent, MODELS } = require('./agent.cjs');
 const { scan } = require('./scan.cjs');
+const hyper = require('./hyperframes.cjs');
 
 const DEV_URL = process.env.CUTLINE_DEV_URL; // set by `npm run dev:app` to load Vite's dev server
 let win = null;
@@ -78,6 +79,7 @@ function createWindow() {
       { label: 'New project…', accelerator: 'CmdOrCtrl+N', click: () => send('menu', 'new') },
       { label: 'Open project…', accelerator: 'CmdOrCtrl+O', click: () => send('menu', 'open') },
       { label: 'Import talking-head project…', click: () => send('menu', 'import-pipeline') },
+      { label: 'Open Hyperframes project…', click: () => send('menu', 'open-hyperframes') },
       { label: 'Import media…', accelerator: 'CmdOrCtrl+I', click: () => send('menu', 'import-media') },
       { type: 'separator' },
       { label: 'Save', accelerator: 'CmdOrCtrl+S', click: () => send('menu', 'save') },
@@ -163,6 +165,34 @@ function registerIpc() {
     } catch { return { path: p, name: path.basename(p, '.cutline'), missing: true }; }
   })));
   ipcMain.handle('recent:forget', (_, p) => { store.write({ recent: store.read().recent.filter((x) => x !== p) }); return true; });
+  // a Hyperframes project opens as its rendered video (see hyperframes.cjs)
+  ipcMain.handle('hyperframes:open', async (_, given, chosen) => {
+    let dir = given;
+    if (!dir) {
+      const r = await dialog.showOpenDialog(win, { title: 'Choose a Hyperframes project folder', properties: ['openDirectory'] });
+      if (r.canceled) return null;
+      dir = r.filePaths[0];
+    }
+    if (!chosen) { // opened before: reuse that project
+      const existing = fs.readdirSync(dir).find((f) => f.toLowerCase().endsWith('.cutline'));
+      if (existing) { const p = path.join(dir, existing); const project = readProject(p); store.addRecent(p); proxies.add(project.media.filter((x) => !x.missing && !x.proxy), cacheDirFor(p)); return { path: p, project }; }
+    }
+    const renders = hyper.findRenders(dir);
+    const file = chosen || renders[0]?.path;
+    if (!file) return { needRender: true, dir, hasIndex: fs.existsSync(path.join(dir, 'index.html')) };
+    const project = hyper.buildProject(dir, file, idGen);
+    const safe = path.basename(dir).replace(/[^\w .()-]+/g, '').trim() || 'project';
+    let p = path.join(dir, `${safe}.cutline`);
+    for (let i = 2; fs.existsSync(p); i++) p = path.join(dir, `${safe} ${i}.cutline`);
+    writeProject(p, project);
+    store.addRecent(p);
+    proxies.add(project.media, cacheDirFor(p));
+    return { path: p, project, render: file, others: renders.slice(1).map((r) => r.path) };
+  });
+  ipcMain.handle('dialog:video', async (_, dir) => {
+    const r = await dialog.showOpenDialog(win, { title: 'Choose the rendered video', defaultPath: dir, properties: ['openFile'], filters: [{ name: 'Video', extensions: ['mp4', 'mov', 'webm', 'm4v', 'mkv'] }] });
+    return r.canceled ? null : r.filePaths[0];
+  });
   let scanAbort = null;
   ipcMain.handle('scan:last', () => store.read().scan || null);
   ipcMain.handle('scan:start', async () => {
