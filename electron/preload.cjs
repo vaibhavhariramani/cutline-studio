@@ -27,6 +27,20 @@ contextBridge.exposeInMainWorld('cutline', {
     url: (file) => 'cutline-media://f/' + encodeURIComponent(file),
   },
   luts: { import: (paths) => ipcRenderer.invoke('luts:import', paths), read: (f) => ipcRenderer.invoke('luts:read', f) },
+  captions: {
+    engines: () => ipcRenderer.invoke('captions:engines'),
+    transcribe: (file, opts) => ipcRenderer.invoke('captions:transcribe', { file, opts }),
+    install: (opts) => ipcRenderer.invoke('captions:install', opts),
+    cancel: () => ipcRenderer.invoke('captions:cancel'),
+    saveSubtitles: (name, ext, text) => ipcRenderer.invoke('captions:save-subtitles', { name, ext, text }),
+  },
+  handoff: {
+    available: () => ipcRenderer.invoke('handoff:available'),
+    start: (job) => ipcRenderer.invoke('handoff:start', job),
+    cancel: () => ipcRenderer.invoke('handoff:cancel'),
+    launch: (target) => ipcRenderer.invoke('handoff:launch', target),
+    installResolveScript: (f) => ipcRenderer.invoke('handoff:install-resolve-script', f),
+  },
   exporter: {
     choose: (name) => ipcRenderer.invoke('export:choose', name),
     start: (job) => ipcRenderer.invoke('export:start', job),

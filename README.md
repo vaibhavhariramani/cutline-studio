@@ -37,6 +37,17 @@ it makes is an ordinary, undoable edit you can see on the timeline.
   frame to judge placement. The conversation is saved with the project.
 - **Export**: MP4 (H.264 + AAC) at the project size, 1080p or 720p, from the original files.
   Uses the NVIDIA hardware encoder when there is one. Optional loudness levelling to −14 LUFS.
+- **Send to CapCut or DaVinci Resolve** (*Send to…*, or the File menu), to carry on editing
+  there. Clips keep their trims, speed, volume and fades; position, scale and rotation keep
+  their keyframes. **CapCut**: a new CapCut project appears at the top of CapCut's list, with
+  text as editable CapCut text; transitions become CapCut transitions you have already
+  downloaded, where one matches. **Resolve**: an FCPXML timeline to import (*File › Import ›
+  Timeline*, with *Use sizing information* ticked), text as transparent full-frame pictures,
+  transitions as cross dissolves. Neither app can read Cutline's filters, LUTs, effects or
+  effect clips, so by default they are **baked** into copies of the affected clips (in a
+  `<project> - for CapCut` or `- for Resolve` folder next to the project); sending again reuses
+  them. For Resolve without baking, each clip's colour comes as a `.cube` LUT and a small script
+  (*Workspace › Scripts*) puts it back on the clip's first node.
 - **Home page**: recent work with a thumbnail of each project, and a **scan of this computer**
   that finds AI-assisted projects already on it: Cutline projects, talking-head pipeline projects
   (one click to import), Hyperframes projects and folders worked on with Claude Code. The scan
@@ -48,6 +59,28 @@ it makes is an ordinary, undoable edit you can see on the timeline.
   editable timeline: the source cut into its kept stretches, every graphic as a clip,
   picture-in-picture and backgrounds as their own layers, zooms as keyframes, captions as text
   clips, sound effects as audio clips.
+
+## New in 0.2
+
+- **Auto captions, made on this computer.** Captions tab › choose the spoken language (English, Hindi /
+  Hinglish, Marathi, Bengali, Urdu, Tamil, Telugu, Gujarati, Punjabi or automatic) and the writing system
+  (as spoken, Roman Hinglish or native script; never translated) › *Caption*. Speech is turned into
+  word-timed captions with whisper.cpp (installed from the Captions tab on first use) or faster-whisper if
+  you have it. Captions land on their own caption track.
+- **13 animated caption styles,** including word-by-word pop, karaoke fill, bubbles, glow, and three
+  two-tier "keyword" styles (Story Glow, Serif Glow, Lyrical Stack). Keywords are picked automatically and
+  can be switched per word.
+- **Caption editing in the Inspector:** click a word to jump to it, double-click to fix it, make it a
+  keyword, add an emoji, start a new caption at a word or join captions, change font, size, height and
+  colours, switch Devanagari ↔ Roman. Save SRT, WebVTT or styled ASS.
+- **Export includes captions,** drawn by the same engine as the preview.
+- **CapCut-style workspace:** icon library (Media, Audio, Text, Captions, Effects, Transitions, Filters),
+  filmstrips and waveforms on timeline clips, a toolbar with delete-left / delete-right of the playhead (Q /
+  W) and ripple delete (Shift + Delete), tabbed Inspector (Text / Video / Audio / Speed / Effects), canvas
+  ratio menu (9:16, 16:9, 1:1, 4:5, 3:4, 21:9), full-screen preview and a hold-to-compare *Before* button.
+- **Project format 2:** media paths are also stored relative to the project, so a project folder can move
+  to another drive or computer. Older projects open and are upgraded; a project from a newer version is
+  refused rather than damaged.
 
 ## Install
 
@@ -90,6 +123,9 @@ What it cannot do: hear the audio, generate new footage or motion graphics, or e
 ## Files
 
 - A project is one `.cutline` file (JSON). Media stays where it is; the project points to it.
+- *Send to CapCut* writes a project folder in CapCut's own projects folder
+  (`%LOCALAPPDATA%\CapCut\User Data\Projects\com.lveditor.draft`) and adds it to CapCut's list
+  of projects; the list's previous version is kept once as `root_meta_info.json.before-cutline`.
 - Preview copies and export scratch files go in a `<project>.cutline-cache` folder next to it.
   You can delete that folder at any time; preview copies are made again when needed.
 - Settings (window size, recent projects, the encrypted key) live in
@@ -119,6 +155,11 @@ Not tested yet:
 - A full-length 20-minute export (short ranges only). In the busiest stretch, export ran about
   3.5 times slower than real time at 720p.
 - Other Windows machines, machines without an NVIDIA GPU, and anything by ear.
+- **Opening a sent timeline in DaVinci Resolve 21.** The FCPXML is checked by tests (lanes,
+  whole-frame storylines, positions, keyframes, speed, transitions, volume), but has not been
+  imported into Resolve yet, and Resolve's import of FCPXML transforms and keyframes is known to
+  vary. (A sent go-karting reel did open in CapCut 9.6 and was edited further there; CapCut's
+  text size scale is estimated, so sent text may need a size nudge.)
 
 ## Known limits
 
@@ -128,6 +169,20 @@ Not tested yet:
 - No frame blending or motion-interpolated slow motion; speed changes repeat or drop frames.
 - Preview copies of long 4K files take minutes; clips play slowly until theirs is ready.
 - Text uses fonts installed on your computer.
+
+## Repository layout
+
+```
+src/, electron/          the desktop app (React renderer, Electron main process)
+packages/engine          @cutline/engine: timeline model, effects, captions, project migrations (TypeScript)
+packages/captions        @captioner/core: caption grouping, layout, animation, styles, SRT/VTT/ASS
+packages/captioner-node  the stand-alone `captioner` CLI and local companion (see docs/CAPTIONER.md)
+apps/captioner-web       the captioner web editor
+services/transcribe      the faster-whisper helper (Python)
+docs/ASSESSMENT.md       technical assessment and roadmap
+```
+
+`npm test` runs every package's tests; `npm run typecheck` checks the TypeScript packages.
 
 ## Build from source
 

@@ -1,5 +1,5 @@
 // User LUT files (.cube), read once through the main process and kept in memory.
-import { parseCube, buildLut, colourKey, lutIdsOf } from '../shared/effects.js';
+import { parseCube, buildLut, colourKey, lutIdsOf } from '@cutline/engine';
 
 const api = window.cutline;
 const data = {}; // lut id -> { size, data }

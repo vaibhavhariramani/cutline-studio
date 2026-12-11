@@ -1,8 +1,8 @@
 // What the assistant's tools do. Each call becomes one undoable change.
 import { editor, clock, commit, undo } from './store.js';
-import * as TL from './shared/timeline.js';
+import * as TL from '@cutline/engine';
 import { addMediaClip, addTextClip, importMedia, P, addEffect, patchEffect, removeEffect, setTransition } from './actions.js';
-import { EFFECTS, FILTERS, TRANSITIONS, effectLabel } from './shared/effects.js';
+import { EFFECTS, FILTERS, TRANSITIONS, effectLabel } from '@cutline/engine';
 import { seek, pause } from './playback.js';
 import { snapshot } from './components/Preview.jsx';
 

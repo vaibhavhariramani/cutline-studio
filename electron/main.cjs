@@ -11,6 +11,9 @@ const { exportProject } = require('./export.cjs');
 const { Agent, MODELS } = require('./agent.cjs');
 const { scan } = require('./scan.cjs');
 const hyper = require('./hyperframes.cjs');
+const handoffMod = require('./handoff/index.cjs');
+const stt = require('./transcribe.cjs');
+const { spawn } = require('node:child_process');
 
 const DEV_URL = process.env.CUTLINE_DEV_URL; // set by `npm run dev:app` to load Vite's dev server
 // a separate settings folder (and so a separate running copy), for trying a build next to the installed app
@@ -52,13 +55,28 @@ const stamp = (p) => { try { known.set(p, fs.statSync(p).mtimeMs); } catch { /* 
 function readProject(p) {
   const project = JSON.parse(fs.readFileSync(p, 'utf8'));
   stamp(p);
-  // media that moved or vanished is reported, not dropped
-  for (const m of project.media) m.missing = !fs.existsSync(m.path);
+  // media that moved or vanished is reported, not dropped. A file that is gone from its saved absolute
+  // path but sits at the same place relative to the project (the folder was copied to another drive or
+  // machine) is picked up from there.
+  for (const m of project.media || []) {
+    if (!fs.existsSync(m.path) && m.relPath) {
+      const rel = path.resolve(path.dirname(p), m.relPath);
+      if (fs.existsSync(rel)) { m.path = rel; delete m.proxy; }
+    }
+    m.missing = !fs.existsSync(m.path);
+  }
   return project;
 }
 function writeProject(p, project) {
+  // media paths are also stored relative to the project file (format 2), so the folder can move
+  const dir = path.dirname(p);
+  const out = { ...project, media: (project.media || []).map((m) => {
+    const { missing, ...rest } = m;
+    const rel = path.relative(dir, m.path);
+    return path.isAbsolute(rel) ? rest : { ...rest, relPath: rel.split(path.sep).join('/') };
+  }) };
   const tmp = p + '.tmp';
-  fs.writeFileSync(tmp, JSON.stringify(project));
+  fs.writeFileSync(tmp, JSON.stringify(out));
   fs.renameSync(tmp, p);
   stamp(p);
 }
@@ -94,6 +112,8 @@ function createWindow() {
       { type: 'separator' },
       { label: 'Save', accelerator: 'CmdOrCtrl+S', click: () => send('menu', 'save') },
       { label: 'Export video…', accelerator: 'CmdOrCtrl+E', click: () => send('menu', 'export') },
+      { label: 'Send to CapCut…', click: () => send('menu', 'send-capcut') },
+      { label: 'Send to DaVinci Resolve…', click: () => send('menu', 'send-resolve') },
       { type: 'separator' }, { role: 'quit' },
     ] },
     { label: 'Edit', submenu: [
@@ -292,12 +312,50 @@ function registerIpc() {
     } finally { send('busy', null); }
   });
 
+  // ── captions: speech to text on this computer, subtitle files ──
+  let sttAbort = null;
+  ipcMain.handle('captions:engines', () => stt.engines());
+  ipcMain.handle('captions:transcribe', async (_, { file, opts }) => {
+    sttAbort = new AbortController();
+    try { return await stt.transcribe(file, opts, { signal: sttAbort.signal, onProgress: (p) => send('captions:progress', p) }); } finally { sttAbort = null; }
+  });
+  ipcMain.handle('captions:install', async (_, opts) => {
+    sttAbort = new AbortController();
+    try { return await stt.installWhisperCpp(opts, { signal: sttAbort.signal, onProgress: (p) => send('captions:progress', p) }); } finally { sttAbort = null; }
+  });
+  ipcMain.handle('captions:cancel', () => sttAbort?.abort());
+  ipcMain.handle('captions:save-subtitles', async (_, { name, ext, text }) => {
+    const r = await dialog.showSaveDialog(win, { title: 'Save subtitles', defaultPath: `${name || 'captions'}.${ext}`, filters: [{ name: ext.toUpperCase(), extensions: [ext] }] });
+    if (r.canceled) return null;
+    fs.writeFileSync(r.filePath, text, 'utf8');
+    return r.filePath;
+  });
+
   let exportAbort = null;
+  // ── send to CapCut / DaVinci Resolve ──
+  let handoffAbort = null;
+  ipcMain.handle('handoff:available', () => handoffMod.available());
+  ipcMain.handle('handoff:start', async (_, job) => {
+    handoffAbort = new AbortController();
+    try { return await handoffMod.handoff({ ...job, signal: handoffAbort.signal, onProgress: (p) => send('handoff:progress', p) }); } finally { handoffAbort = null; }
+  });
+  ipcMain.handle('handoff:cancel', () => handoffAbort?.abort());
+  ipcMain.handle('handoff:launch', (_, target) => {
+    const exe = target === 'capcut' ? path.join(process.env.LOCALAPPDATA || '', 'CapCut', 'Apps', 'CapCut.exe') : path.join(process.env.ProgramFiles || 'C:\\Program Files', 'Blackmagic Design', 'DaVinci Resolve', 'Resolve.exe');
+    if (!fs.existsSync(exe)) throw new Error(`${target === 'capcut' ? 'CapCut' : 'DaVinci Resolve'} was not found at ${exe}`);
+    if (handoffMod.isRunning(path.basename(exe))) return { running: true };
+    spawn(exe, [], { detached: true, stdio: 'ignore', cwd: path.dirname(exe) }).unref();
+    return { started: true };
+  });
+  ipcMain.handle('handoff:install-resolve-script', (_, script) => handoffMod.installResolveScript(script));
+
   ipcMain.handle('export:choose', async (_, name) => {
+    // automated tests export without a dialog into this folder
+    if (process.env.CUTLINE_TEST_EXPORT_DIR) return path.join(process.env.CUTLINE_TEST_EXPORT_DIR, `${name || 'video'}.mp4`);
     const r = await dialog.showSaveDialog(win, { title: 'Export video', defaultPath: `${name || 'video'}.mp4`, filters: [{ name: 'MP4 video', extensions: ['mp4'] }] });
     return r.canceled ? null : r.filePath;
   });
-  ipcMain.handle('export:start', async (_, { project, projectPath, texts, luts, plan, out, opts }) => {
+  ipcMain.handle('export:start', async (_, { project, projectPath, texts, luts, plan, captions, out, opts }) => {
     exportAbort = new AbortController();
     const dir = path.join(cacheDirFor(projectPath), 'text');
     fs.mkdirSync(dir, { recursive: true });
@@ -318,7 +376,7 @@ function registerIpc() {
     }
     for (const [id, k] of Object.entries(luts?.of || {})) if (tableFile[k]) lutFiles[id] = tableFile[k];
     try {
-      const r = await exportProject({ project, textImages, lutFiles, plan, out, opts: { ...opts, tempDir: cacheDirFor(projectPath) }, signal: exportAbort.signal, onProgress: (p) => send('export:progress', p) });
+      const r = await exportProject({ project, textImages, lutFiles, plan, captions, out, opts: { ...opts, tempDir: cacheDirFor(projectPath) }, signal: exportAbort.signal, onProgress: (p) => send('export:progress', p) });
       return r;
     } finally { exportAbort = null; }
   });

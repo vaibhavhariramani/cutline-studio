@@ -2,7 +2,7 @@
 // clip's colour effects are one 3D LUT sampled on the GPU, its picture effects are shader passes;
 // effect clips process everything drawn before them; transitions mix two layers with the same
 // formulas as ffmpeg's xfade, which the exporter uses. Everything is premultiplied alpha.
-import { pictureFx, whipSigma, WHIP_SIGMA, transitionById } from '../shared/effects.js';
+import { pictureFx, whipSigma, WHIP_SIGMA, transitionById } from '@cutline/engine';
 
 const VS = `#version 300 es
 in vec2 aPos;
@@ -159,6 +159,7 @@ export class Compositor {
     gl.vertexAttribPointer(0, 2, gl.FLOAT, false, 0, 0);
     this.pool = new Map(); this.used = [];
     this.tex = new WeakMap(); // element -> texture
+    this.ver = new WeakMap(); // canvas -> the __ver last uploaded
     this.luts = new Map(); // key -> 3D texture
     this.dummy3d = this.lut3d({ size: 2, data: new Float32Array(24) });
     this.frame = 0;
@@ -192,13 +193,16 @@ export class Compositor {
   // a video or image element as a texture (videos are uploaded every frame)
   source(el) {
     const gl = this.gl;
-    const isVideo = el.tagName === 'VIDEO';
-    if (isVideo ? el.readyState < 2 || !el.videoWidth : !(el.complete && el.naturalWidth)) return null;
+    const isVideo = el.tagName === 'VIDEO', isCanvas = el.tagName === 'CANVAS';
+    if (isVideo ? el.readyState < 2 || !el.videoWidth : isCanvas ? !(el.width > 0 && el.height > 0) : !(el.complete && el.naturalWidth)) return null;
     let t = this.tex.get(el);
     const fresh = !t;
     if (fresh) { t = this.newTex(); this.tex.set(el, t); }
     gl.bindTexture(gl.TEXTURE_2D, t);
-    if (isVideo || fresh) {
+    // a canvas (captions) is uploaded again only when its pixels changed: it bumps __ver when they do
+    const stale = isCanvas && this.ver.get(el) !== el.__ver;
+    if (isVideo || fresh || stale) {
+      if (isCanvas) this.ver.set(el, el.__ver);
       gl.pixelStorei(gl.UNPACK_PREMULTIPLY_ALPHA_WEBGL, !isVideo);
       try { gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, gl.RGBA, gl.UNSIGNED_BYTE, el); } catch { return null; }
       gl.pixelStorei(gl.UNPACK_PREMULTIPLY_ALPHA_WEBGL, false);

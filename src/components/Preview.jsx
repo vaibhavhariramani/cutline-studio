@@ -6,14 +6,15 @@
 // With keyframes on a property, these gestures set a keyframe at the playhead.
 // When a file in the media panel is opened, the source viewer takes the preview's place.
 import { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
-import { editor, clock, preview, commitFrom, toast } from '../store.js';
-import * as TL from '../shared/timeline.js';
-import { pictureFx } from '../shared/effects.js';
+import { editor, clock, preview, commitFrom, commit, toast } from '../store.js';
+import * as TL from '@cutline/engine';
+import { pictureFx } from '@cutline/engine';
 import { baseSize, addMediaClip } from '../actions.js';
 import { toggle, step, seek, pause } from '../playback.js';
 import { tc } from '../lib/format.js';
 import { Compositor } from '../lib/gl.js';
 import { lutSpec, onLutLoaded } from '../lib/luts.js';
+import { captionCanvas, onCaptionFontsChanged } from '../lib/captions.js';
 
 const api = window.cutline;
 const srcOf = (m) => api.media.url(m.proxy || m.path);
@@ -43,20 +44,32 @@ function drawRange(c, wins) {
 }
 
 // what to draw at time t, bottom first
-export function framePlan(p, t, elOf, wins = TL.transitionWindows(p)) {
+export function framePlan(p, t, elOf, wins = TL.transitionWindows(p), { bypassFx = false } = {}) {
   const items = [], vis = [];
   const short = Math.min(p.settings.width, p.settings.height);
   const layerOf = (c) => {
     const tl = Math.max(0, Math.min(TL.clipDuration(c), t - c.start));
     const tf = TL.transformAt(c, tl), b = baseSize(p, c), m = c.mediaId ? TL.mediaOf(p, c.mediaId) : null;
     const el = c.kind === 'text' ? imageEl(b.bitmap.url) : m?.kind === 'image' ? imageEl(srcOf(m)) : elOf(c);
-    const spec = lutSpec(p, c.effects);
+    const spec = bypassFx ? null : lutSpec(p, c.effects);
     return { type: 'layer', c, m, el, tf, bw: b.w, bh: b.h, w: b.w * tf.scale, h: b.h * tf.scale, cx: p.settings.width / 2 + tf.x, cy: p.settings.height / 2 + tf.y,
-      scale: tf.scale, rotation: tf.rotation, opacity: tf.opacity, lutSpec: spec, fx: pictureFx(c.effects) };
+      scale: tf.scale, rotation: tf.rotation, opacity: tf.opacity, lutSpec: spec, fx: bypassFx ? [] : pictureFx(c.effects) };
   };
   for (const tr of p.tracks) {
     if (tr.kind === 'audio' || tr.hidden) continue;
+    if (tr.kind === 'caption') {
+      // captions cover the frame; they are drawn by the caption engine, not picked by clicking the picture
+      const W = p.settings.width, H = p.settings.height;
+      for (const c of p.clips) {
+        if (c.trackId !== tr.id || c.kind !== 'caption' || !(c.start <= t + 1e-6 && TL.clipEnd(c) > t + 1e-6)) continue;
+        const el = captionCanvas(c, t - c.start, W, H);
+        if (!el) continue;
+        items.push({ type: 'layer', c, m: null, el, tf: { x: 0, y: 0, scale: 1, rotation: 0, opacity: 1 }, bw: W, bh: H, w: W, h: H, cx: W / 2, cy: H / 2, scale: 1, rotation: 0, opacity: 1, lutSpec: null, fx: [] });
+      }
+      continue;
+    }
     if (tr.kind === 'effect') {
+      if (bypassFx) continue;
       for (const c of p.clips) {
         if (c.trackId !== tr.id || !(c.start <= t + 1e-6 && TL.clipEnd(c) > t + 1e-6)) continue;
         const tf = TL.transformAt(c, t - c.start);
@@ -85,6 +98,16 @@ function setProp(p, clip, prop, v, tl) {
   if (clip.keyframes?.[prop]?.length) return TL.updateClip(p, clip.id, TL.setKeyframe(clip, prop, tl, v));
   if (prop === 'opacity') return TL.updateClip(p, clip.id, { opacity: v });
   return TL.updateClip(p, clip.id, { transform: { [prop]: v } });
+}
+
+// canvas sizes offered by the ratio menu (long side 1920, short side 1080, like CapCut)
+const RATIOS = [['9:16', '9:16 · Reels, Shorts, TikTok', 1080, 1920], ['16:9', '16:9 · YouTube', 1920, 1080], ['1:1', '1:1 · Square', 1080, 1080], ['4:5', '4:5 · Feed', 1080, 1350], ['3:4', '3:4', 1080, 1440], ['21:9', '21:9 · Cinema', 2560, 1080]];
+const ratioOf = (W, H) => RATIOS.find((r) => r[2] === W && r[3] === H)?.[0] || 'custom';
+function setRatio(k) {
+  const r = RATIOS.find((x) => x[0] === k);
+  const p = editor.get().project;
+  if (!r || !p) return;
+  commit({ ...p, settings: { ...p.settings, width: r[2], height: r[3] } });
 }
 
 let snapshotImpl = null;
@@ -116,7 +139,7 @@ function Composition() {
     return () => ro.disconnect();
   }, [W, H]);
   const sk = size.w / W;
-  useEffect(() => { redraw = () => bump((n) => n + 1); return onLutLoaded(() => bump((n) => n + 1)); }, []);
+  useEffect(() => { redraw = () => bump((n) => n + 1); const a = onLutLoaded(() => bump((n) => n + 1)), b = onCaptionFontsChanged(() => bump((n) => n + 1)); return () => { a(); b(); }; }, []);
 
   // the video clips to keep loaded: drawn now, or about to be
   const videos = project.clips.filter((c) => {
@@ -131,7 +154,8 @@ function Composition() {
     return tr?.kind === 'audio' && !tr.muted && c.start <= t + PREROLL && TL.clipEnd(c) > t;
   });
   const elOf = (c) => els.current.get(`v:${c.id}`) || null;
-  const plan = framePlan(project, t, elOf, wins);
+  const compare = editor.use((s) => s.compare);
+  const plan = framePlan(project, t, elOf, wins, { bypassFx: compare });
   const vis = plan.vis;
 
   // keep every media element on the clock
@@ -277,8 +301,15 @@ function Composition() {
         <button className="play" title="Play / pause (Space)" onClick={toggle}>{playing ? '❚❚' : '▶'}</button>
         <button className="ghost" title="Forward one frame (→)" onClick={() => step(1)}>⏭</button>
         <span className="time">{tc(t, fps)} <span className="dim">/ {tc(TL.projectDuration(project), fps)}</span></span>
+        <span className="grow" />
+        <button className={`ghost small${compare ? ' on' : ''}`} title="Hold to see the picture without colour, filters and effects"
+          onPointerDown={() => editor.set({ compare: true })} onPointerUp={() => editor.set({ compare: false })} onPointerLeave={() => compare && editor.set({ compare: false })}>◐ Before</button>
+        <select className="ratio" value={ratioOf(W, H)} title="Canvas size" onChange={(e) => setRatio(e.target.value)}>
+          {RATIOS.map(([k, n]) => <option key={k} value={k}>{n}</option>)}
+          {ratioOf(W, H) === 'custom' && <option value="custom">{W}×{H}</option>}
+        </select>
         <span className="dim small">{W}×{H} · {fps} fps</span>
-        <button className="ghost small" onClick={() => seek(0)}>Start</button>
+        <button className="ghost" title="Full screen preview" onClick={() => box.current?.requestFullscreen?.()}>⛶</button>
       </div>
     </div>
   );

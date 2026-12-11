@@ -89,6 +89,29 @@ class ThumbQueue {
       this.seen.add(out);
       this.jobs.push({ m, out });
     }
+    // the timeline's pictures: a filmstrip of a video (keyframes only, so long 4K files stay quick) and the
+    // waveform of anything with sound, both covering the whole file
+    for (const m of entries) {
+      let st;
+      try { st = fs.statSync(m.path); } catch { continue; }
+      const key = crypto.createHash('sha1').update(`${m.path}|${st.size}|${st.mtimeMs}|strip2`).digest('hex').slice(0, 16);
+      const D = Math.max(0.1, m.duration || 0);
+      if (m.kind === 'video' && m.width && m.height) {
+        const tiles = Math.max(4, Math.min(60, Math.ceil(D / 3)));
+        const th = 60, tw = Math.max(20, Math.round((th * m.width) / m.height / 2) * 2);
+        const out = path.join(dir, `${key}-film.jpg`);
+        const info = { id: m.id, kind: 'film', file: out, tiles, tileW: tw, tileH: th, duration: D };
+        if (fs.existsSync(out)) this.send('media:strip', info);
+        else if (!this.seen.has(out)) { this.seen.add(out); this.jobs.push({ m, out, strip: info, args: [...(D > 180 ? ['-skip_frame', 'nokey'] : []), '-i', m.path, '-vf', `fps=${tiles}/${D.toFixed(3)},scale=${tw}:${th},tile=${tiles}x1`, '-frames:v', '1', '-q:v', '5', out] }); }
+      }
+      if (m.kind === 'audio' || (m.kind === 'video' && m.hasAudio)) {
+        const out = path.join(dir, `${key}-wave.png`);
+        const w = Math.max(400, Math.min(8000, Math.round(D * 40)));
+        const info = { id: m.id, kind: 'wave', file: out, duration: D };
+        if (fs.existsSync(out)) this.send('media:strip', info);
+        else if (!this.seen.has(out)) { this.seen.add(out); this.jobs.push({ m, out, strip: info, args: ['-i', m.path, '-filter_complex', `aformat=channel_layouts=mono,showwavespic=s=${w}x64:colors=0xd6dbe4:scale=sqrt`, '-frames:v', '1', out] }); }
+      }
+    }
     for (let i = 0; i < 3; i++) this.next();
   }
   next() {
@@ -96,6 +119,15 @@ class ThumbQueue {
     const job = this.jobs.shift();
     if (!job) return;
     this.running++;
+    if (job.strip) {
+      execFile(ffmpeg, ['-hide_banner', '-v', 'error', '-y', ...job.args], { windowsHide: true, timeout: 600000 }, (err) => {
+        this.running--;
+        this.seen.delete(job.out);
+        if (!err && fs.existsSync(job.out)) this.send('media:strip', job.strip);
+        this.next();
+      });
+      return;
+    }
     const { m, out } = job;
     const at = m.kind === 'video' && m.duration > 2 ? Math.min(3, m.duration * 0.1) : 0;
     const args = m.kind === 'audio'

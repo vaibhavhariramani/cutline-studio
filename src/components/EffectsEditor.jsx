@@ -2,8 +2,8 @@
 // Sliders show the change live while dragged and make one undo step when let go.
 import { useRef } from 'react';
 import { editor, commit, preview, commitFrom, toast } from '../store.js';
-import * as TL from '../shared/timeline.js';
-import { EFFECTS, FILTERS, TRANSITIONS, transitionById, effectLabel, newEffect } from '../shared/effects.js';
+import * as TL from '@cutline/engine';
+import { EFFECTS, FILTERS, TRANSITIONS, transitionById, effectLabel, newEffect } from '@cutline/engine';
 import { patchEffect, removeEffect, moveEffect, setTransition, importLuts } from '../actions.js';
 
 const P = () => editor.get().project;

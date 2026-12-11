@@ -1,0 +1,44 @@
+# Tests, type checks and builds on every push and pull request.
+# The Windows job also builds the unsigned installer and keeps it as a downloadable artifact.
+name: CI
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+jobs:
+  test:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [windows-latest, ubuntu-latest, macos-latest]
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+          cache: npm
+      - run: npm ci
+      # ffmpeg-static downloads its binary in an install script; make sure it is there
+      - run: node node_modules/ffmpeg-static/install.js
+      - run: npm run typecheck
+      - run: npm test
+      - run: npx vite build
+
+  windows-installer:
+    needs: test
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+          cache: npm
+      - run: npm ci
+      - run: node node_modules/ffmpeg-static/install.js
+      - run: npm run dist
+      - uses: actions/upload-artifact@v4
+        with:
+          name: cutline-windows-installer
+          path: release/*.exe

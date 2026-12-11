@@ -1,10 +1,10 @@
 // Editor commands used by the menus, the keyboard, the panels and the assistant.
 import { editor, clock, commit, quiet, toast } from './store.js';
-import * as TL from './shared/timeline.js';
+import * as TL from '@cutline/engine';
 import { renderText } from './lib/textRender.js';
 import { pause } from './playback.js';
 import { snapshot } from './components/Preview.jsx';
-import { newEffect, effectLabel, transitionById, toCube, colourKey, pictureFx, WHIP_SIGMA } from './shared/effects.js';
+import { newEffect, effectLabel, transitionById, toCube, colourKey, pictureFx, WHIP_SIGMA } from '@cutline/engine';
 import { lutTable } from './lib/luts.js';
 
 const api = window.cutline;
@@ -22,12 +22,15 @@ export function baseSize(project, clip) {
   return W / H > ar ? { w: H * ar, h: H } : { w: W, h: W / ar };
 }
 
-export function setProject({ path, project }, report) {
+export function setProject({ path, project: raw }, report) {
+  // files from older versions are upgraded in memory (and saved in the new format on the next save)
+  let project;
+  try { project = TL.migrate(raw); } catch (e) { toast(e.message, 'error'); return; }
   clock.set({ t: project.view?.playhead || 0, playing: false });
   editor.set({ project, path, past: [], future: [], selection: null, dirty: false, modal: null });
   const need = project.media.filter((m) => !m.missing && !m.proxy);
   if (need.length) api.media.makeProxies(path, need);
-  editor.set({ thumbs: {}, viewer: null });
+  editor.set({ thumbs: {}, strips: {}, viewer: null });
   api.media.thumbs(path, project.media.filter((m) => !m.missing));
   const missing = project.media.filter((m) => m.missing);
   if (missing.length) toast(`${missing.length} media file(s) are missing: ${missing.slice(0, 3).map((m) => m.name).join(', ')}`, 'error');
@@ -151,6 +154,33 @@ export function deleteSelection() {
   const id = editor.get().selection;
   if (id) commit(TL.deleteClips(P(), [id]), { select: null });
 }
+// delete the selected clip and pull the rest of its track left to close the gap
+export function rippleDeleteSelection() {
+  const id = editor.get().selection;
+  if (id) commit(TL.rippleDelete(P(), [id]), { select: null });
+}
+// CapCut's "delete left / right": cut away the part of the selected clip (or the clips under the playhead)
+// before or after the playhead, leaving the rest in place
+export function trimAtPlayhead(side) {
+  const p = P(), t = TL.snap(clock.get().t, p.settings.fps), sel = editor.get().selection;
+  const targets = (sel ? p.clips.filter((c) => c.id === sel) : TL.activeClips(p, t)).filter((c) => c.start < t - 0.02 && TL.clipEnd(c) > t + 0.02 && !TL.trackOf(p, c.trackId)?.locked);
+  if (!targets.length) { toast('Put the playhead over the clip to trim.', 'error'); return; }
+  let next = p;
+  for (const c of targets) {
+    if (side === 'left') {
+      const local = t - c.start, src = TL.sourceTimeAt(c, t);
+      const keyframes = {};
+      for (const [prop, ks] of Object.entries(c.keyframes || {})) keyframes[prop] = [{ t: 0, v: TL.valueAt(c, prop, local), ease: 'linear' }, ...ks.filter((k) => k.t > local).map((k) => ({ ...k, t: TL.r3(k.t - local) }))];
+      const patch = { start: t, in: src, keyframes, fadeIn: 0, transition: undefined };
+      if (c.kind === 'caption') patch.caption = { ...c.caption, words: c.caption.words.filter((w) => w.end > local).map((w) => ({ ...w, start: Math.max(0, w.start - local), end: w.end - local })) };
+      if (c.kind === 'caption') { patch.in = 0; patch.out = c.out - local; }
+      next = TL.updateClip(next, c.id, patch);
+    } else {
+      next = TL.updateClip(next, c.id, { out: TL.sourceTimeAt(c, t), fadeOut: 0 });
+    }
+  }
+  commit(next);
+}
 
 // text bitmaps for the exporter
 export function textBitmaps(project) {
@@ -260,7 +290,7 @@ export function exportPlan(project) {
   const short = Math.min(project.settings.width, project.settings.height);
   const windows = TL.transitionWindows(project).map((w) => {
     const def = transitionById(w.type) || transitionById('fade');
-    return { trackId: w.trackId, aId: w.a?.id || null, bId: w.b.id, t0: w.t0, t1: w.t1, xf: def.xf, whip: def.whip ? (WHIP_SIGMA * short) / 1080 : 0 };
+    return { trackId: w.trackId, aId: w.a?.id || null, bId: w.b.id, t0: w.t0, t1: w.t1, type: w.type, name: def.name, xf: def.xf, whip: def.whip ? (WHIP_SIGMA * short) / 1080 : 0 };
   });
   const fx = {};
   for (const c of project.clips) { const f = pictureFx(c.effects); if (f.length) fx[c.id] = f; }

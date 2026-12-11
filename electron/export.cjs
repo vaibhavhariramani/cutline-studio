@@ -65,7 +65,7 @@ function fxChain(fx, k, { enable, alpha } = {}) {
   return out;
 }
 
-async function exportProject({ project, textImages, lutFiles = {}, plan = {}, out, opts = {}, onProgress, signal }) {
+async function exportProject({ project, textImages, lutFiles = {}, plan = {}, captions = null, out, opts = {}, onProgress, signal }) {
   warned.clear();
   lbl = 0;
   const S = project.settings;
@@ -86,7 +86,7 @@ async function exportProject({ project, textImages, lutFiles = {}, plan = {}, ou
 
   const drawable = (c) => {
     const t = tracks.get(c.trackId);
-    if (!t || t.kind === 'audio' || t.kind === 'effect' || t.hidden || c.kind === 'effect') return false;
+    if (!t || t.kind === 'audio' || t.kind === 'effect' || t.kind === 'caption' || t.hidden || c.kind === 'effect' || c.kind === 'caption') return false;
     return c.kind === 'text' ? Boolean(textImages[c.id]) : Boolean(media.get(c.mediaId)) && media.get(c.mediaId).kind !== 'audio';
   };
   // a clip's own stretch of the timeline, less the transitions it is part of
@@ -133,6 +133,33 @@ async function exportProject({ project, textImages, lutFiles = {}, plan = {}, ou
       } catch { warnOnce('Loudness could not be measured; the sound was left at its own level.'); }
     }
     await run(['-i', mixWav, '-af', af, '-c:a', 'aac', '-b:a', '256k', '-ar', '48000', audio], { signal });
+
+    // ── captions: the editor drew each distinct caption picture once (same renderer as the preview);
+    // here they become one transparent video per caption track, laid over the picture in track order ──
+    const captionFile = new Map();
+    if (captions?.layers?.length) {
+      const blank = path.join(work, 'cap-blank.png');
+      fs.writeFileSync(blank, Buffer.from(captions.blank));
+      for (const [li, layer] of captions.layers.entries()) {
+        report('Preparing captions', li / captions.layers.length);
+        const dir = path.join(work, `cap${li}`);
+        fs.mkdirSync(dir, { recursive: true });
+        const lines = [];
+        let frames = 0;
+        layer.segments.forEach((sg, i) => {
+          let f = blank;
+          if (sg.png) { f = path.join(dir, `${i}.png`); fs.writeFileSync(f, Buffer.from(sg.png)); }
+          lines.push(`file '${f.replace(/\\/g, '/').replace(/'/g, "'\\''")}'`, `duration ${n4(sg.frames / fps)}`);
+          frames += sg.frames;
+        });
+        // the concat demuxer needs the last picture listed again to hold it for its duration
+        lines.push(lines[lines.length - 2]);
+        const list = path.join(dir, 'list.txt'), mov = path.join(work, `cap${li}.mov`);
+        fs.writeFileSync(list, lines.join('\n'));
+        await run(['-f', 'concat', '-safe', '0', '-i', list, '-vf', `fps=${fps},scale=${W}:${H},format=rgba`, '-frames:v', String(frames), '-c:v', 'png', mov], { signal });
+        captionFile.set(layer.trackId, mov);
+      }
+    }
 
     // ── picture, chunk by chunk; a chunk never ends inside a transition ──
     const CHUNK = Math.max(30, Math.round(fps * 10));
@@ -213,6 +240,17 @@ async function exportProject({ project, textImages, lutFiles = {}, plan = {}, ou
 
       for (const tr of project.tracks) {
         if (tr.kind === 'audio' || tr.hidden) continue;
+        if (tr.kind === 'caption') {
+          const mov = captionFile.get(tr.id);
+          if (!mov) continue;
+          args.push('-ss', n4(A - A0), '-t', n4((n + 2) / fps), '-i', mov);
+          const idx = inputs++, i = j++;
+          g += `[${idx}:v]setpts=PTS-STARTPTS,format=rgba[cap${i}];
+[${last}][cap${i}]overlay=0:0:format=auto:eof_action=pass[o${i}];
+`;
+          last = `o${i}`;
+          continue;
+        }
         const on = project.clips.filter((c) => c.trackId === tr.id).sort((a, b) => a.start - b.start);
         if (tr.kind === 'effect') {
           // an effect clip filters everything drawn so far, switched on for its stretch of time.
@@ -295,4 +333,4 @@ async function exportProject({ project, textImages, lutFiles = {}, plan = {}, ou
 const warned = new Set();
 const warnOnce = (w) => warned.add(w);
 
-module.exports = { exportProject, expr };
+module.exports = { exportProject, expr, fxChain, escPath, encoderArgs };

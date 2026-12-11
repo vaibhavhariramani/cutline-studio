@@ -1,0 +1,29 @@
+{
+  "name": "@captioner/node",
+  "version": "0.1.0",
+  "type": "module",
+  "bin": {
+    "captioner": "bin/captioner.mjs"
+  },
+  "dependencies": {
+    "@captioner/core": "*",
+    "@expo-google-fonts/anton": "^0.4.2",
+    "@expo-google-fonts/instrument-serif": "^0.4.1",
+    "@expo-google-fonts/inter": "^0.4.2",
+    "@expo-google-fonts/montserrat": "^0.4.2",
+    "@expo-google-fonts/noto-sans-devanagari": "^0.4.1",
+    "@expo-google-fonts/playfair-display": "^0.4.2",
+    "@expo-google-fonts/poppins": "^0.4.1",
+    "@napi-rs/canvas": "^0.1.65",
+    "express": "^4.21.0",
+    "ffmpeg-static": "^5.2.0",
+    "ffprobe-static": "^3.1.0",
+    "multer": "^1.4.5-lts.1",
+    "tsx": "^4.19.0"
+  },
+  "devDependencies": {
+    "@types/express": "^4.17.21",
+    "@types/ffprobe-static": "^2.0.3",
+    "@types/multer": "^1.4.12"
+  }
+}

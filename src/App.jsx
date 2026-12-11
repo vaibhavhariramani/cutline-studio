@@ -1,7 +1,7 @@
 import { useEffect, useState } from 'react';
 import { editor, clock, undo, redo, quiet, commit, toast } from './store.js';
-import * as TL from './shared/timeline.js';
-import { save, newProject, openProject, importPipeline, importMedia, splitAtPlayhead, deleteSelection, setProject, goHome, saveThumb, openHyperframes } from './actions.js';
+import * as TL from '@cutline/engine';
+import { save, newProject, openProject, importPipeline, importMedia, splitAtPlayhead, deleteSelection, rippleDeleteSelection, trimAtPlayhead, setProject, goHome, saveThumb, openHyperframes } from './actions.js';
 import { toggle, step, seek } from './playback.js';
 import { runTool } from './agentTools.js';
 import Preview from './components/Preview.jsx';
@@ -10,6 +10,7 @@ import Inspector from './components/Inspector.jsx';
 import ChatPanel from './components/ChatPanel.jsx';
 import { MediaBin, SettingsModal, ExportModal, ReportModal, ShortcutsModal } from './components/Panels.jsx';
 import Home from './components/Home.jsx';
+import SendModal from './components/SendModal.jsx';
 
 const api = window.cutline;
 
@@ -47,13 +48,14 @@ export default function App() {
         else if (cmd === 'settings') editor.set({ modal: { type: 'settings' } }); else if (cmd === 'shortcuts') editor.set({ modal: { type: 'shortcuts' } });
         else if (!has) return;
         else if (cmd === 'import-media') importMedia(); else if (cmd === 'save') saveThumb().then(save).then(() => toast('Saved'));
-        else if (cmd === 'export') editor.set({ modal: { type: 'export' } }); else if (cmd === 'undo') undo(); else if (cmd === 'redo') redo();
+        else if (cmd === 'export') editor.set({ modal: { type: 'export' } }); else if (cmd === 'send-capcut' || cmd === 'send-resolve') editor.set({ modal: { type: 'send', target: cmd.slice(5) } }); else if (cmd === 'undo') undo(); else if (cmd === 'redo') redo();
       }),
       api.on('media:proxy', ({ id, proxy }) => {
         const p = editor.get().project;
         if (p?.media.some((m) => m.id === id && m.proxy !== proxy)) quiet({ ...p, media: p.media.map((m) => (m.id === id ? { ...m, proxy } : m)) });
       }),
       api.on('media:thumb', ({ id, file }) => editor.set({ thumbs: { ...(editor.get().thumbs || {}), [id]: api.media.url(file) } })),
+      api.on('media:strip', (s) => { const all = editor.get().strips || {}; editor.set({ strips: { ...all, [s.id]: { ...(all[s.id] || {}), [s.kind]: { ...s, url: api.media.url(s.file) } } } }); }),
       api.on('media:proxy-error', ({ id, error }) => toast(`Preview copy failed: ${error.slice(0, 160)}`, 'error')),
       api.on('media:queue', (q) => editor.set({ proxyQueue: q.busy ? q : null })),
       api.on('busy', (b) => editor.set({ busy: b })),
@@ -88,7 +90,10 @@ export default function App() {
       else if (k === 'Home') seek(0);
       else if (k === 'End') seek(TL.projectDuration(editor.get().project));
       else if (!ctrl && k.toLowerCase() === 's') splitAtPlayhead();
+      else if ((k === 'Delete' || k === 'Backspace') && e.shiftKey) rippleDeleteSelection();
       else if (k === 'Delete' || k === 'Backspace') deleteSelection();
+      else if (!ctrl && k.toLowerCase() === 'q') trimAtPlayhead('left');
+      else if (!ctrl && k.toLowerCase() === 'w') trimAtPlayhead('right');
       else if (!ctrl && k.toLowerCase() === 'k') {
         const p = editor.get().project, c = p.clips.find((x) => x.id === editor.get().selection);
         if (!c || c.kind === 'audio') return;
@@ -108,6 +113,7 @@ export default function App() {
     <>
       {modal?.type === 'settings' && <SettingsModal settings={settings} onChange={onSettings} close={() => editor.set({ modal: null })} />}
       {modal?.type === 'export' && project && <ExportModal close={() => editor.set({ modal: null })} />}
+      {modal?.type === 'send' && project && <SendModal target={modal.target} close={() => editor.set({ modal: null })} />}
       {modal?.type === 'report' && <ReportModal report={modal.report} close={() => editor.set({ modal: null })} />}
       {modal?.type === 'shortcuts' && <ShortcutsModal close={() => editor.set({ modal: null })} />}
       {busy && <div className="modal-bg"><div className="modal small-modal"><div className="spinner" /> {busy.text}</div></div>}
@@ -130,6 +136,7 @@ export default function App() {
         <span className="sep" />
         <button onClick={() => importMedia()}>Import media</button>
         <button onClick={() => editor.set({ modal: { type: 'settings' } })} title="Settings and API key">⚙</button>
+        <button onClick={() => editor.set({ modal: { type: 'send', target: 'capcut' } })} title="Carry on editing in CapCut or DaVinci Resolve">Send to…</button>
         <button className="primary" onClick={() => editor.set({ modal: { type: 'export' } })}>Export</button>
       </header>
       <div className="main">

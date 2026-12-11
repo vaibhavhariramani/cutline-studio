@@ -1,10 +1,12 @@
 // The smaller panels: the library (media, text, filters, effects, transitions), settings, export,
 // import report.
+import { captionLayers } from '../lib/captions.js';
+import CaptionsPanel from './CaptionsPanel.jsx';
 import { useEffect, useMemo, useState } from 'react';
 import { editor, clock, toast } from '../store.js';
-import * as TL from '../shared/timeline.js';
+import * as TL from '@cutline/engine';
 import { addMediaClip, addTextClip, importMedia, textBitmaps, save, exportLuts, exportPlan, applyLibraryItem, importLuts, setTransition } from '../actions.js';
-import { FILTERS, EFFECTS, TRANSITIONS, transitionById, sampleLut } from '../shared/effects.js';
+import { FILTERS, EFFECTS, TRANSITIONS, transitionById, sampleLut } from '@cutline/engine';
 import { loadLut } from '../lib/luts.js';
 import { short } from '../lib/format.js';
 
@@ -13,16 +15,27 @@ const ICON = { video: '🎞', audio: '♪', image: '🖼' };
 
 const FX_MIME = 'application/x-cutline-fx';
 export const fxDrag = (item) => (e) => { e.dataTransfer.setData(FX_MIME, JSON.stringify(item)); e.dataTransfer.effectAllowed = 'copy'; };
-const TABS = [['media', 'Media'], ['text', 'Text'], ['filters', 'Filters'], ['effects', 'Effects'], ['transitions', 'Transitions']];
+// the library across the top of the left panel, as in CapCut: an icon and a word for each tool
+const TABS = [
+  ['media', 'Media', '▣'], ['audio', 'Audio', '♫'], ['text', 'Text', 'T'], ['captions', 'Captions', '▤'],
+  ['effects', 'Effects', '✦'], ['transitions', 'Transitions', '⧉'], ['filters', 'Filters', '◑'],
+];
 
 export function MediaBin() {
-  const [tab, setTab] = useState('media');
+  const tab = editor.use((s) => s.libTab || 'media');
+  const setTab = (k) => editor.set({ libTab: k });
   return (
     <div className="bin">
-      <div className="tabs lib-tabs">
-        {TABS.map(([k, n]) => <button key={k} className={tab === k ? 'on' : ''} onClick={() => setTab(k)}>{n}</button>)}
-      </div>
-      {tab === 'media' && <MediaTab />}
+      <nav className="lib-rail" aria-label="Library">
+        {TABS.map(([k, n, ico]) => (
+          <button key={k} className={`rail-btn${tab === k ? ' on' : ''}`} onClick={() => setTab(k)} title={n}>
+            <span className="rail-ico">{ico}</span><span className="rail-label">{n}</span>
+          </button>
+        ))}
+      </nav>
+      {tab === 'media' && <MediaTab kinds={['video', 'image', 'audio']} />}
+      {tab === 'audio' && <MediaTab kinds={['audio']} hint="Import music, voice-overs and sound effects. Drag one onto the timeline, or double-click to add it at the playhead." />}
+      {tab === 'captions' && <CaptionsPanel />}
       {tab === 'text' && (
         <div className="bin-list text-presets">
           {[['title', 'Title', 'Big centred heading'], ['lower', 'Lower third', 'Name or label, bottom left'], ['caption', 'Caption', 'Subtitle line at the bottom'], ['plain', 'Plain text', 'Outlined text anywhere']].map(([k, n, d]) => (
@@ -40,7 +53,7 @@ export function MediaBin() {
   );
 }
 
-function MediaTab() {
+function MediaTab({ kinds, hint }) {
   const project = editor.use((s) => s.project);
   const queue = editor.use((s) => s.proxyQueue);
   const thumbs = editor.use((s) => s.thumbs) || {};
@@ -48,7 +61,7 @@ function MediaTab() {
   const [q, setQ] = useState('');
   const used = new Map();
   for (const c of project.clips) if (c.mediaId) used.set(c.mediaId, (used.get(c.mediaId) || 0) + 1);
-  const media = project.media.filter((m) => !q || m.name.toLowerCase().includes(q.toLowerCase()));
+  const media = project.media.filter((m) => kinds.includes(m.kind) && (!q || m.name.toLowerCase().includes(q.toLowerCase())));
   const add = (m) => { try { addMediaClip(m.id, clock.get().t); } catch (e) { toast(e.message, 'error'); } };
   return (
     <>
@@ -58,7 +71,7 @@ function MediaTab() {
       </div>
       {queue?.busy && <div className="queue">Making preview copies {queue.done + 1}/{queue.total}: {queue.name} {queue.fraction ? `${Math.round(queue.fraction * 100)}%` : ''}</div>}
       <div className="bin-list">
-        {!media.length && <p className="dim small pad">Import video, audio or images. Click one to look at it, drag it onto the timeline, or double-click to add it at the playhead.</p>}
+        {!media.length && <p className="dim small pad">{hint || 'Import video, audio or images. Click one to look at it, drag it onto the timeline, or double-click to add it at the playhead.'}</p>}
         <div className="media-grid">
           {media.map((m) => (
             <div key={m.id} className={`media-card${m.missing ? ' missing' : ''}${viewer?.mediaId === m.id ? ' on' : ''}`} draggable
@@ -256,7 +269,12 @@ export function ExportModal({ close }) {
     setErr(null); setDone(null); setProg({ stage: 'Preparing', fraction: 0 });
     const t = clock.get().t;
     const opts = { width: sizes[res][0], height: sizes[res][1], quality, normalize, range: range === 'all' ? null : [Math.max(0, t), Math.min(TL.projectDuration(project), t + 30)] };
-    try { const r = await api.exporter.start({ project, projectPath: path, texts: textBitmaps(project), luts: await exportLuts(project), plan: exportPlan(project), out, opts }); setDone(r); }
+    try {
+      // captions are drawn here, by the same engine as the preview, at the export size
+      const captions = project.tracks.some((x) => x.kind === 'caption') ? await captionLayers(project, { width: opts.width, height: opts.height, fps: S.fps, range: opts.range, onProgress: (f) => setProg({ stage: 'Drawing captions', fraction: f }) }) : null;
+      const r = await api.exporter.start({ project, projectPath: path, texts: textBitmaps(project), luts: await exportLuts(project), plan: exportPlan(project), captions: captions?.layers.length ? captions : null, out, opts });
+      setDone(r);
+    }
     catch (e) { setErr(String(e.message || e).replace(/^Error invoking remote method '[^']+': (Error: )?/, '')); }
     setProg(null);
   }

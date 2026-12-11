@@ -3,15 +3,44 @@
 // playhead. Ctrl + wheel zooms. Edges snap to the playhead and to other clips.
 import { useEffect, useRef, useState } from 'react';
 import { editor, clock, preview, commitFrom, commit, quiet, toast } from '../store.js';
-import * as TL from '../shared/timeline.js';
+import * as TL from '@cutline/engine';
 import { seek, pause } from '../playback.js';
-import { addMediaClip, splitAtPlayhead, deleteSelection, applyLibraryItem, transitionTarget } from '../actions.js';
-import { transitionById } from '../shared/effects.js';
+import { addMediaClip, splitAtPlayhead, deleteSelection, rippleDeleteSelection, trimAtPlayhead, applyLibraryItem, transitionTarget } from '../actions.js';
+import { undo, redo } from '../store.js';
+import { transitionById } from '@cutline/engine';
 import { short, clamp } from '../lib/format.js';
 
 const HEAD = 168;
-const ROW_H = { video: 46, text: 34, effect: 30, audio: 34 };
-const TRACK_ICON = { video: '🎞', text: 'T', effect: '✦', audio: '♪' };
+const ROW_H = { video: 60, text: 34, caption: 34, effect: 30, audio: 44 };
+
+// what a clip shows inside its block: a filmstrip of its frames and/or the waveform of its sound, for the
+// part of the file it plays (CapCut-style). Frames are tiles of one sprite made once per file.
+function ClipArt({ c, m, w, h, pps, strip }) {
+  if (!m || !strip) return null;
+  const D = m.duration || strip.film?.duration || strip.wave?.duration || 1;
+  const sp = c.speed || 1;
+  const out = [];
+  const film = c.kind === 'video' && m.kind === 'video' ? strip.film : null;
+  const wave = strip.wave;
+  const waveH = film ? Math.round(h * 0.3) : h;
+  if (film) {
+    const fh = h - (wave ? waveH : 0);
+    let slotW = Math.max(12, (film.tileW * fh) / film.tileH);
+    if (w / slotW > 160) slotW = w / 160;
+    const n = Math.ceil(w / slotW);
+    for (let i = 0; i < n; i++) {
+      const src = c.in + ((i + 0.5) * slotW / pps) * sp;
+      const idx = Math.max(0, Math.min(film.tiles - 1, Math.floor((src / D) * film.tiles)));
+      out.push(<i key={i} className="film-tile" style={{ left: i * slotW, width: slotW + 0.5, height: fh, backgroundImage: `url("${film.url}")`, backgroundSize: `${film.tiles * slotW}px ${fh}px`, backgroundPosition: `${-idx * slotW}px 0` }} />);
+    }
+  }
+  if (wave && (c.kind === 'audio' || m.hasAudio)) {
+    const full = ((D / sp) * pps);
+    out.push(<i key="wave" className="wave" style={{ height: waveH, backgroundImage: `url("${wave.url}")`, backgroundSize: `${full}px ${waveH}px`, backgroundPosition: `${-(c.in / sp) * pps}px 0` }} />);
+  }
+  return <span className="clip-art" aria-hidden>{out}</span>;
+}
+const TRACK_ICON = { video: '🎞', text: 'T', caption: 'CC', effect: '✦', audio: '♪' };
 
 function Playhead({ pps }) {
   const t = clock.use((s) => s.t);
@@ -183,18 +212,26 @@ export default function Timeline() {
     commit({ ...project, tracks: TL.insertTrack(project.tracks, { id: TL.uid(kind[0]), kind, name: `${TL.TRACK_NAME[kind]} ${n}` }) });
   };
 
+  const strips = editor.use((s) => s.strips) || {};
   const selClip = project.clips.find((c) => c.id === selection);
   const wins = TL.transitionWindows(project);
   return (
     <div className="timeline">
       <div className="tl-toolbar">
-        <button onClick={splitAtPlayhead} title="Split at playhead (S)">✂ Split</button>
-        <button onClick={deleteSelection} disabled={!selection} title="Delete (Del)">🗑 Delete</button>
+        <button className="icon" onClick={() => undo()} title="Undo (Ctrl+Z)">↶</button>
+        <button className="icon" onClick={() => redo()} title="Redo (Ctrl+Shift+Z)">↷</button>
+        <span className="sep" />
+        <button className="icon" onClick={splitAtPlayhead} title="Split at the playhead (S)">✂</button>
+        <button className="icon" onClick={() => trimAtPlayhead('left')} title="Delete left of the playhead (Q)">⇤</button>
+        <button className="icon" onClick={() => trimAtPlayhead('right')} title="Delete right of the playhead (W)">⇥</button>
+        <button className="icon" onClick={deleteSelection} disabled={!selection} title="Delete (Del)">🗑</button>
+        <button className="icon" onClick={rippleDeleteSelection} disabled={!selection} title="Ripple delete: delete and close the gap (Shift+Del)">⇠🗑</button>
         <span className="sep" />
         <button onClick={() => addTrack('video')}>+ Video track</button>
         <button onClick={() => addTrack('text')}>+ Text track</button>
         <button onClick={() => addTrack('effect')} title="Effect clips on this track change every track below it">+ Effect track</button>
         <button onClick={() => addTrack('audio')}>+ Audio track</button>
+        <button onClick={() => addTrack('caption')}>+ Caption track</button>
         <span className="grow" />
         <span className="dim small">{project.clips.length} clips · {short(dur)}</span>
         <button onClick={() => setPps(clamp((scroller.current.clientWidth - HEAD - 40) / Math.max(1, dur), 2, 600))}>Fit</button>
@@ -222,8 +259,9 @@ export default function Timeline() {
                   return (
                     <div key={c.id} data-clip={c.id} className={`clip c-${c.kind}${c.id === selection ? ' sel' : ''}${m?.missing ? ' missing' : ''}`} style={{ left: c.start * pps, width: w }}
                       onPointerDown={(e) => onClipDown(e, c)} onPointerMove={onClipMove} onPointerUp={onClipUp} title={`${c.label || m?.name || ''}\n${short(c.start)} → ${short(TL.clipEnd(c))}`}>
+                      <ClipArt c={c} m={m} w={w} h={ROW_H[tr.kind] - 4} pps={pps} strip={m && strips[m.id]} />
                       {c.kind !== 'effect' && c.effects?.some((x) => x.on !== false) && w > 18 && <span className="fxb" title={`${c.effects.length} effect(s)`}>fx</span>}
-                      {w > 24 && <span className="clabel">{c.kind === 'text' ? c.text?.content?.replace(/\*/g, '') : c.label || m?.name}</span>}
+                      {w > 24 && <span className="clabel">{c.kind === 'text' ? c.text?.content?.replace(/\*/g, '') : c.kind === 'caption' ? c.caption?.words?.map((x) => x.text).join(' ') : c.label || m?.name}</span>}
                       {kfs.map((t) => <i key={t} className="kf" style={{ left: t * pps - 4 }} />)}
                       {Object.keys(c.keyframes || {}).length > 0 && c.id !== selection && w > 30 && <i className="kf-dot" />}
                     </div>

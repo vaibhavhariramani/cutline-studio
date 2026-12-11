@@ -1,6 +1,6 @@
 // The master clock. Video and audio elements in the preview follow it, not the other way round.
 import { clock, editor } from './store.js';
-import { projectDuration, snap } from './shared/timeline.js';
+import { projectDuration, snap } from '@cutline/engine';
 
 let raf = 0, t0 = 0, wall0 = 0;
 function tick() {

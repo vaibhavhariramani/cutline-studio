@@ -3,10 +3,14 @@
 // remove it). Changing a value on a property that has keyframes sets a keyframe at the playhead.
 import { useState } from 'react';
 import { editor, clock, commit } from '../store.js';
-import * as TL from '../shared/timeline.js';
+import * as TL from '@cutline/engine';
 import { seek } from '../playback.js';
 import { round } from '../lib/format.js';
 import { EffectStack, TransitionBox, Slide } from './EffectsEditor.jsx';
+import CaptionInspector from './CaptionInspector.jsx';
+
+// tabs, as in CapCut: only the ones that apply to the selected clip are shown
+const TAB_LABEL = { text: 'Text', video: 'Video', audio: 'Audio', speed: 'Speed', effects: 'Effects' };
 
 const PROP_LABEL = { x: 'Position X', y: 'Position Y', scale: 'Scale', rotation: 'Rotation', opacity: 'Opacity' };
 const STEP = { x: 1, y: 1, scale: 0.01, rotation: 1, opacity: 0.01 };
@@ -25,11 +29,13 @@ function Num({ value, onChange, step = 0.01, min, max, suffix }) {
 
 export default function Inspector() {
   const project = editor.use((s) => s.project);
+  const [tabPick, setTabPick] = useState(null);
   const id = editor.use((s) => s.selection);
   const t = clock.use((s) => s.t);
   const c = project.clips.find((x) => x.id === id);
   if (!c) return <div className="inspector empty"><p>Select a clip on the timeline or in the preview to edit it.</p><p className="dim small">Tips: drag in the preview to move, drag the corner to scale, scroll to zoom. Add keyframes with the ◇ buttons to animate.</p></div>;
 
+  if (c.kind === 'caption') return <CaptionInspector clip={c} />;
   const fps = project.settings.fps;
   const m = c.mediaId ? TL.mediaOf(project, c.mediaId) : null;
   const tl = TL.snap(t - c.start, fps);
@@ -57,6 +63,9 @@ export default function Inspector() {
   const txt = c.text;
   const setText = (patch) => upd({ text: { ...txt, ...patch }, ...(patch.content !== undefined ? { label: patch.content.replace(/\*/g, '').slice(0, 40) } : {}) });
   const dur = TL.clipDuration(c);
+  const visual = c.kind !== 'audio' && c.kind !== 'effect';
+  const tabs = [txt && 'text', c.kind !== 'audio' && 'video', (c.kind === 'audio' || m?.hasAudio) && 'audio', m && m.kind !== 'image' && 'speed', c.kind !== 'audio' && 'effects'].filter(Boolean);
+  const tab = tabs.includes(tabPick) ? tabPick : tabs[0];
 
   return (
     <div className="inspector">
@@ -65,17 +74,39 @@ export default function Inspector() {
         <input className="name" value={c.label || ''} placeholder={m?.name || 'Clip'} onChange={(e) => upd({ label: e.target.value })} onKeyDown={(e) => e.stopPropagation()} />
       </div>
       {m && <div className="dim small path" title={m.path}>{m.name}{m.missing ? ' — MISSING' : ''}{m.proxy ? '' : m.kind === 'video' ? ' · preview copy pending' : ''}</div>}
+      {tabs.length > 1 && (
+        <div className="insp-tabs" role="tablist">
+          {tabs.map((k) => <button key={k} role="tab" className={k === tab ? 'on' : ''} onClick={() => setTabPick(k)}>{TAB_LABEL[k]}</button>)}
+        </div>
+      )}
 
-      <section>
-        <h4>Timing</h4>
-        <label>Start <Num value={c.start} step={1 / fps} onChange={(v) => !TL.overlaps(project, c.trackId, v, v + dur, c.id) && upd({ start: Math.max(0, TL.snap(v, fps)) })} suffix="s" /></label>
-        <label>Duration <Num value={dur} step={1 / fps} onChange={(v) => v > 0 && !TL.overlaps(project, c.trackId, c.start, c.start + v, c.id) && upd({ out: c.in + v * (c.speed || 1) })} suffix="s" /></label>
-        {m && m.kind !== 'image' && <label>Source in <Num value={c.in} step={1 / fps} onChange={(v) => upd({ in: Math.max(0, Math.min(v, c.out - 0.05)) })} suffix="s" /></label>}
-        {m && m.kind !== 'image' && <label>Speed <Num value={c.speed || 1} step={0.05} min={0.25} max={4} onChange={(v) => upd({ speed: Math.max(0.25, Math.min(4, v)) })} suffix="×" /></label>}
-        <label>Fade in <Num value={c.fadeIn || 0} step={0.05} onChange={(v) => upd({ fadeIn: Math.max(0, v) })} suffix="s" /></label>
-        <label>Fade out <Num value={c.fadeOut || 0} step={0.05} onChange={(v) => upd({ fadeOut: Math.max(0, v) })} suffix="s" /></label>
-        {(c.kind === 'audio' || m?.hasAudio) && <label>Volume <input type="range" min="0" max="2" step="0.01" value={c.volume ?? 1} onChange={(e) => upd({ volume: Number(e.target.value) })} /> <span className="small">{Math.round((c.volume ?? 1) * 100)}%</span></label>}
-      </section>
+      {(tab === 'video' || tab === 'audio' || c.kind === 'effect') && (
+        <section>
+          <h4>Clip</h4>
+          <label>Start <Num value={c.start} step={1 / fps} onChange={(v) => !TL.overlaps(project, c.trackId, v, v + dur, c.id) && upd({ start: Math.max(0, TL.snap(v, fps)) })} suffix="s" /></label>
+          <label>Duration <Num value={dur} step={1 / fps} onChange={(v) => v > 0 && !TL.overlaps(project, c.trackId, c.start, c.start + v, c.id) && upd({ out: c.in + v * (c.speed || 1) })} suffix="s" /></label>
+          {m && m.kind !== 'image' && <label>Source in <Num value={c.in} step={1 / fps} onChange={(v) => upd({ in: Math.max(0, Math.min(v, c.out - 0.05)) })} suffix="s" /></label>}
+          <label>Fade in <Num value={c.fadeIn || 0} step={0.05} onChange={(v) => upd({ fadeIn: Math.max(0, v) })} suffix="s" /></label>
+          <label>Fade out <Num value={c.fadeOut || 0} step={0.05} onChange={(v) => upd({ fadeOut: Math.max(0, v) })} suffix="s" /></label>
+        </section>
+      )}
+
+      {tab === 'audio' && (
+        <section>
+          <h4>Sound</h4>
+          <label>Volume <input type="range" min="0" max="2" step="0.01" value={c.volume ?? 1} onChange={(e) => upd({ volume: Number(e.target.value) })} /> <span className="small">{Math.round((c.volume ?? 1) * 100)}%</span></label>
+          <div className="row-btns"><button onClick={() => upd({ volume: 0 })}>Mute clip</button><button onClick={() => upd({ volume: 1 })}>100%</button></div>
+        </section>
+      )}
+
+      {tab === 'speed' && (
+        <section>
+          <h4>Speed</h4>
+          <label>Speed <Num value={c.speed || 1} step={0.05} min={0.25} max={4} onChange={(v) => upd({ speed: Math.max(0.25, Math.min(4, v)) })} suffix="×" /></label>
+          <div className="row-btns speed-presets">{[0.5, 0.75, 1, 1.25, 1.5, 2].map((v) => <button key={v} className={(c.speed || 1) === v ? 'on' : ''} onClick={() => upd({ speed: v })}>{v}×</button>)}</div>
+          <p className="dim small">Duration on the timeline follows the speed: {TL.r3(dur)} s now.</p>
+        </section>
+      )}
 
       {c.kind === 'effect' && (
         <section>
@@ -85,7 +116,7 @@ export default function Inspector() {
         </section>
       )}
 
-      {c.kind !== 'audio' && c.kind !== 'effect' && (
+      {visual && tab === 'video' && (
         <section>
           <h4>Transform <span className="grow" />
             <button className="tiny" title="Previous keyframe" onClick={() => jump(-1)}>◀◆</button>
@@ -116,10 +147,10 @@ export default function Inspector() {
         </section>
       )}
 
-      {c.kind !== 'audio' && c.kind !== 'effect' && <TransitionBox clip={c} />}
-      {c.kind !== 'audio' && <EffectStack clip={c} />}
+      {visual && tab === 'effects' && <TransitionBox clip={c} />}
+      {c.kind !== 'audio' && (tab === 'effects' || c.kind === 'effect') && <EffectStack clip={c} />}
 
-      {txt && (
+      {txt && tab === 'text' && (
         <section>
           <h4>Text</h4>
           <textarea rows={3} value={txt.content} onChange={(e) => setText({ content: e.target.value })} onKeyDown={(e) => e.stopPropagation()} />
