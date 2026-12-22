@@ -242,7 +242,7 @@ export function SettingsModal({ settings, onChange, close }) {
             <option value="low">Effort: low</option><option value="medium">Effort: medium</option><option value="high">Effort: high</option>
           </select>
         </div>
-        <p className="small dim">Opus is the most capable; Sonnet is faster and cheaper; Haiku is the cheapest. Medium effort suits most edits.</p>
+        <p className="small dim">Opus is the most capable; Sonnet is faster and cheaper; Haiku is the cheapest. Medium effort suits most edits. The 5.6 models need an Anthropic account that keeps data for 30 days, which is the normal setting; if yours has zero data retention, choose a 5.5 model.</p>
         <div className="row-btns end"><button onClick={close}>Done</button></div>
       </div>
     </div>
@@ -317,7 +317,7 @@ export function ReportModal({ report, close }) {
 }
 
 export function ShortcutsModal({ close }) {
-  const rows = [['Space', 'Play / pause'], ['← / →', 'One frame back / forward'], ['Shift + ← / →', 'One second back / forward'], ['S', 'Split at the playhead'], ['Delete', 'Delete the selected clip'], ['Ctrl + Z / Ctrl + Shift + Z', 'Undo / redo'], ['Ctrl + S', 'Save (also saves automatically)'], ['Ctrl + E', 'Export'], ['Ctrl + wheel', 'Zoom the timeline'], ['Home / End', 'Start / end'], ['K', 'Keyframe all properties of the selected clip at the playhead']];
+  const rows = [['Space', 'Play / pause'], ['← / →', 'One frame back / forward'], ['Shift + ← / →', 'One second back / forward'], ['S', 'Split at the playhead'], ['Q / W', 'Delete left / right of the playhead'], ['Delete', 'Delete the selected clip'], ['Shift + Delete', 'Delete and close the gap'], ['Ctrl + C / Ctrl + V', 'Copy the clip / paste it at the playhead'], ['Ctrl + D', 'Duplicate the clip'], ['M', 'Add or remove a marker at the playhead'], ['Ctrl + Z / Ctrl + Shift + Z', 'Undo / redo'], ['Ctrl + S', 'Save (also saves automatically)'], ['Ctrl + E', 'Export'], ['Ctrl + wheel', 'Zoom the timeline'], ['Home / End', 'Start / end'], ['K', 'Keyframe all properties of the selected clip at the playhead']];
   return (
     <div className="modal-bg" onMouseDown={close}>
       <div className="modal" onMouseDown={(e) => e.stopPropagation()}>

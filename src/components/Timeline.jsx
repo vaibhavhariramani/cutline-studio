@@ -5,10 +5,10 @@ import { useEffect, useRef, useState } from 'react';
 import { editor, clock, preview, commitFrom, commit, quiet, toast } from '../store.js';
 import * as TL from '@cutline/engine';
 import { seek, pause } from '../playback.js';
-import { addMediaClip, splitAtPlayhead, deleteSelection, rippleDeleteSelection, trimAtPlayhead, applyLibraryItem, transitionTarget } from '../actions.js';
+import { addMediaClip, splitAtPlayhead, deleteSelection, rippleDeleteSelection, trimAtPlayhead, applyLibraryItem, transitionTarget, duplicateClip, flipSelection, canFlip, freezeFrame, toggleMarker } from '../actions.js';
 import { undo, redo } from '../store.js';
 import { transitionById } from '@cutline/engine';
-import { short, clamp } from '../lib/format.js';
+import { short, clamp, errText } from '../lib/format.js';
 
 const HEAD = 168;
 const ROW_H = { video: 60, text: 34, caption: 34, effect: 30, audio: 44 };
@@ -47,7 +47,18 @@ function Playhead({ pps }) {
   return <div className="playhead" style={{ left: HEAD + t * pps }} />;
 }
 
-function Ruler({ pps, width, onScrub }) {
+// markers on the ruler: click one to go to it, right-click to remove it
+function Markers({ list, pps }) {
+  return list.map((m) => (
+    <button key={m.id} className={`marker${m.kind === 'beat' ? ' beat' : ''}`} style={{ left: HEAD + m.t * pps }} title={`${m.label || (m.kind === 'beat' ? 'Beat' : 'Marker')} · ${short(m.t)} (right-click to remove)`}
+      onPointerDown={(e) => { e.stopPropagation(); if (e.button === 0) { pause(); seek(m.t); } }}
+      onContextMenu={(e) => { e.preventDefault(); const p = editor.get().project; commit({ ...p, markers: p.markers.filter((x) => x.id !== m.id) }); }}>
+      {m.label && <span>{m.label}</span>}
+    </button>
+  ));
+}
+
+function Ruler({ pps, width, onScrub, markers }) {
   const step = [0.5, 1, 2, 5, 10, 15, 30, 60, 120, 300].find((s) => s * pps >= 70) || 600;
   const ticks = [];
   for (let s = 0; s * pps < width; s += step) ticks.push(s);
@@ -55,6 +66,7 @@ function Ruler({ pps, width, onScrub }) {
     <div className="ruler" onPointerDown={onScrub}>
       <div className="ruler-head" />
       {ticks.map((s) => <div key={s} className="tick" style={{ left: HEAD + s * pps }}><span>{short(s)}</span></div>)}
+      <Markers list={markers} pps={pps} />
     </div>
   );
 }
@@ -83,6 +95,7 @@ export default function Timeline() {
   const edges = (skipId) => {
     const e = [0, clock.get().t];
     for (const c of project.clips) if (c.id !== skipId) e.push(c.start, TL.clipEnd(c));
+    for (const m of project.markers || []) e.push(m.t);
     return e;
   };
   const snapT = (t, skipId) => {
@@ -136,7 +149,8 @@ export default function Timeline() {
       let s = clamp(snapT(c.start + dt, c.id), 0, end - 1 / fps);
       if (limited) s = Math.max(s, c.start - c.in / sp);
       if (TL.overlaps(p0, c.trackId, s, end, c.id)) return;
-      patch = limited ? { start: s, in: c.in + (s - c.start) * sp } : { start: s, in: 0, out: end - s };
+      if (c.kind === 'caption') patch = { start: s, ...TL.captionPart(c, s - c.start, dur0) }; // the words stay where they are said
+      else patch = limited ? { start: s, in: c.in + (s - c.start) * sp } : { start: s, in: 0, out: end - s };
     } else {
       let e2 = Math.max(c.start + 1 / fps, snapT(TL.clipEnd(c) + dt, c.id));
       if (limited) e2 = Math.min(e2, c.start + (m.duration - c.in) / sp);
@@ -226,6 +240,11 @@ export default function Timeline() {
         <button className="icon" onClick={() => trimAtPlayhead('right')} title="Delete right of the playhead (W)">⇥</button>
         <button className="icon" onClick={deleteSelection} disabled={!selection} title="Delete (Del)">🗑</button>
         <button className="icon" onClick={rippleDeleteSelection} disabled={!selection} title="Ripple delete: delete and close the gap (Shift+Del)">⇠🗑</button>
+        <button className="icon" onClick={() => duplicateClip()} disabled={!selection} title="Duplicate (Ctrl+D)">⧉</button>
+        <button className="icon" onClick={() => flipSelection('h')} disabled={!canFlip(project, selClip)} title="Mirror left to right">⇋</button>
+        <button className="icon" onClick={() => freezeFrame().catch((e) => toast(errText(e), 'error'))} title="Freeze frame: hold the picture at the playhead for 2 seconds">❄</button>
+        <button className="icon" onClick={toggleMarker} title="Add or remove a marker at the playhead (M)">⚑</button>
+        <button onClick={() => editor.set({ modal: { type: 'silence' } })} title="Find the pauses in the speech and cut them out">Remove silences</button>
         <span className="sep" />
         <button onClick={() => addTrack('video')}>+ Video track</button>
         <button onClick={() => addTrack('text')}>+ Text track</button>
@@ -239,7 +258,7 @@ export default function Timeline() {
       </div>
       <div className="tl-scroll" ref={scroller}>
         <div className="tl-inner" style={{ width }}>
-          <Ruler pps={pps} width={width} onScrub={onScrub} />
+          <Ruler pps={pps} width={width} onScrub={onScrub} markers={project.markers || []} />
           {rows.map((tr) => (
             <div key={tr.id} className={`row k-${tr.kind}${ghost === tr.id ? ' drop' : ''}`} style={{ height: ROW_H[tr.kind] }} data-track={tr.id}
               onPointerDown={onRowDown} onDragOver={(e) => { e.preventDefault(); setGhost(tr.id); }} onDragLeave={() => setGhost(null)} onDrop={(e) => onDrop(e, tr)}>

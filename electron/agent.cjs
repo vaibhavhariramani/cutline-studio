@@ -5,6 +5,8 @@ const SDK = require('@anthropic-ai/sdk');
 const Anthropic = SDK.default || SDK.Anthropic || SDK;
 
 const MODELS = {
+  'claude-opus-5-6': { label: 'Claude Opus 5.6', fallbacks: true },
+  'claude-sonnet-5-6': { label: 'Claude Sonnet 5.6', fallbacks: true },
   'claude-opus-5-5': { label: 'Claude Opus 5.5', fallbacks: true },
   'claude-sonnet-5-5': { label: 'Claude Sonnet 5.5', fallbacks: true },
   'claude-haiku-5-5': { label: 'Claude Haiku 5.5', fallbacks: false },
@@ -20,7 +22,9 @@ How the editor works:
 - Text clips: the words, a preset ("caption", "title", "lower" for a lower third, "plain"), size (for a 1080-line canvas), colours. Wrap a word in asterisks, like *this*, to show it in the accent colour.
 - Effects: a clip can carry a stack of effects (Filter presets, Adjust, LUT files, Colour wash, Blur, Motion blur, RGB split, Vignette, Film grain, Sharpen, Glow), each with a strength (0 to 1 for colour effects; picture effects scale their amount, up to 2). An effect clip on an effect track applies its effects to everything on the tracks below it for its duration: use that for a look across many clips or a short flash or blur at a moment. Call list_library for the exact ids and parameters.
 - Transitions go into a clip: from the clip that ends where it starts on the same track (centred on the cut), or in from nothing. Ids come from list_library.
-- Imported projects often have a "Captions" track whose text is what the speaker says, with times. Use search_text to find when something is said.
+- Captions made in the editor are caption clips: each holds many words with their own times. Imported projects instead often have a "Captions" track of text clips. search_text searches both and gives the time of the words, so use it to find when something is said.
+- Markers are points on the ruler: ones the person placed, and the beats of a song (find_beats).
+- remove_silences cuts the quiet parts out of a talking clip and closes the gaps on every unlocked track; music and sound effects are moved, not chopped.
 
 How to work:
 - If you do not know the project yet, call get_project first. Read before you change: list_clips or search_text to find the clips involved.
@@ -35,9 +39,9 @@ const num = (d) => ({ type: 'number', description: d }), str = (d) => ({ type: '
 const TOOLS = [
   T('get_project', 'Summary of the project: canvas size, frame rate, duration, playhead, selected clip, tracks (id, kind, name, clip count) and media files.', {}),
   T('list_clips', 'List clips, sorted by start time. Filter by track, kind or time window. Returns id, track, kind, start, end, label or text, media name, in/out and which properties have keyframes.', {
-    track_id: str('Only this track'), kind: { type: 'string', enum: ['video', 'text', 'effect', 'audio'] }, from: num('Window start (seconds)'), to: num('Window end (seconds)'), limit: { type: 'integer', description: 'Maximum clips to return (default 60)' },
+    track_id: str('Only this track'), kind: { type: 'string', enum: ['video', 'text', 'caption', 'effect', 'audio'] }, from: num('Window start (seconds)'), to: num('Window end (seconds)'), limit: { type: 'integer', description: 'Maximum clips to return (default 60)' },
   }),
-  T('search_text', 'Find text clips (captions, titles) whose words contain the query, case-insensitive. Use it to find when something is said.', { query: str('Words to look for'), limit: { type: 'integer' } }, ['query']),
+  T('search_text', 'Find words in captions and text clips, case-insensitive. Returns when each match is said or shown (start and end of the matching words) and the clip it is in.', { query: str('Words to look for'), limit: { type: 'integer' } }, ['query']),
   T('add_text', 'Add a text clip.', {
     text: str('The words. *word* shows in the accent colour; \\n starts a new line.'), start: num('Timeline seconds'), duration: num('Seconds'),
     preset: { type: 'string', enum: ['caption', 'title', 'lower', 'plain'] }, track_id: str('Text track to use; omitted = first free one'),
@@ -52,6 +56,7 @@ const TOOLS = [
   T('update_clip', 'Change one clip. Only the fields given change. Moving or trimming fails if it would overlap another clip on the same track.', {
     clip_id: str('Clip id'), start: num('New timeline start'), in: num('New source in'), out: num('New source out'), duration: num('New length in timeline seconds (changes out)'),
     track_id: str('Move to this track'), speed: num('0.25 to 4'), volume: num('0 to 2'), opacity: num('0 to 1'),
+    flip_horizontal: { type: 'boolean', description: 'Mirror left to right (video and image clips)' }, flip_vertical: { type: 'boolean', description: 'Mirror top to bottom (video and image clips)' },
     x: num('Base x offset'), y: num('Base y offset'), scale: num('Base scale'), rotation: num('Base rotation, degrees'), fade_in: num('Seconds'), fade_out: num('Seconds'),
     text: str('New words (text clips)'), size: num('Font size (text clips)'), color: str('#RRGGBB (text clips)'), accent: str('#RRGGBB (text clips)'), background: str('#RRGGBB or "none" (text clips)'), label: str('Name shown on the timeline'),
   }, ['clip_id']),
@@ -78,6 +83,13 @@ const TOOLS = [
   T('set_transition', 'Put a transition into a clip (from the clip that ends where it starts on the same track, or in from nothing), or remove it with type "none".', {
     clip_id: str('The clip the transition leads into'), type: str('Transition id from list_library, or "none"'), duration: num('Seconds (default depends on the transition)'),
   }, ['clip_id', 'type']),
+  T('remove_silences', 'Cut the silent parts out of a talking clip (or, with no clip_ids, every clip with sound on the main video track) and close the gaps, keeping other tracks in step. Returns how much was removed.', {
+    clip_ids: { type: 'array', items: { type: 'string' } }, threshold_db: num('Quieter than this counts as silence (default -35; raise it, e.g. to -28, for a noisy room)'), min_silence: num('Shortest pause to cut, seconds (default 0.5)'), padding: num('Quiet to keep on each side of the speech, seconds (default 0.12)'),
+  }),
+  T('find_beats', 'Find the beats of a music clip and put a marker on each. Returns the tempo and the beat times on the timeline, for cutting to the music.', { clip_id: str('A clip with sound') }, ['clip_id']),
+  T('add_marker', 'Put a marker on the ruler.', { time: num('Timeline seconds'), label: str('Short name') }, ['time', 'label']),
+  T('freeze_frame', 'Hold the picture of a video clip still at a moment; everything after it moves right by the length of the hold.', { clip_id: str('Video clip id'), time: num('Timeline seconds, inside the clip'), duration: num('Seconds to hold (default 2)') }, ['clip_id', 'time']),
+  T('duplicate_clip', 'Copy a clip, with all its settings, to another time.', { clip_id: str('Clip id'), start: num('Timeline seconds for the copy (default: right after the original)') }, ['clip_id']),
   T('seek', 'Move the playhead so the person sees a moment.', { time: num('Timeline seconds') }, ['time']),
   T('get_frame', 'See the composed picture at a moment (a small JPEG of the preview).', { time: num('Timeline seconds') }, ['time']),
   T('undo', 'Undo the last change in the editor.', {}),
@@ -99,6 +111,18 @@ function validate(tool, input) {
   return null;
 }
 
+// The API only accepts a tool call that is followed by its result, so a reply that was cut off, declined or
+// stopped before its tools ran is taken off the end of the history. Earlier turns are never edited.
+function dropUnanswered(messages) {
+  while (messages.length) {
+    const m = messages[messages.length - 1];
+    if (m.role !== 'assistant' || !Array.isArray(m.content)) break;
+    if (m.content.length && !m.content.some((b) => b.type === 'tool_use')) break;
+    messages.pop();
+  }
+  return messages;
+}
+
 class Agent {
   constructor({ getKey, getSettings }) { this.getKey = getKey; this.getSettings = getSettings; this.abort = null; }
   stop() { this.abort?.abort(); }
@@ -115,10 +139,15 @@ class Agent {
     let jsonRetries = 0;
     try {
       for (let turn = 0; turn < 30; turn++) {
-        const params = { model, max_tokens: 64000, system: [{ type: 'text', text: SYSTEM }], tools: TOOLS, messages, output_config: { effort }, cache_control: { type: 'ephemeral' } };
-        const stream = useFallbacks
-          ? client.beta.messages.stream({ ...params, betas: ['server-side-fallback-2026-07-01'], fallbacks: 'default' }, { signal: this.abort.signal })
-          : client.messages.stream(params, { signal: this.abort.signal });
+        // The conversation is saved in the project and can be carried on after an app update has changed the
+        // instructions or tools above. Thinking from before the change is then no longer valid; drop_block
+        // leaves it out instead of refusing the whole conversation.
+        const stream = client.beta.messages.stream({
+          model, max_tokens: 64000, system: [{ type: 'text', text: SYSTEM }], tools: TOOLS, messages, output_config: { effort }, cache_control: { type: 'ephemeral' },
+          thinking: { type: 'adaptive', block_binding: { prefix_mismatch_behavior: 'drop_block' } },
+          betas: ['thinking-binding-controls-2026-08-01', ...(useFallbacks ? ['server-side-fallback-2026-07-01'] : [])],
+          ...(useFallbacks ? { fallbacks: 'default' } : {}),
+        }, { signal: this.abort.signal });
         stream.on('text', (delta) => emit({ type: 'text', delta }));
         stream.on('streamEvent', (ev) => { if (ev.type === 'content_block_start' && ev.content_block.type === 'tool_use') emit({ type: 'tool-start', name: ev.content_block.name }); });
         let message;
@@ -140,7 +169,8 @@ class Agent {
         const uses = message.content.filter((b) => b.type === 'tool_use');
         messages.push({ role: 'assistant', content: message.content });
         if (!uses.length) break;
-        if (message.stop_reason === 'max_tokens') { emit({ type: 'error', text: 'The reply was cut off before a tool call finished.' }); break; }
+        // only a turn that ended by asking for tools has complete, checked calls to run
+        if (message.stop_reason !== 'tool_use') { emit({ type: 'error', text: 'The reply was cut off before a tool call finished.' }); break; }
         const results = [];
         for (const u of uses) {
           const tool = TOOLS.find((x) => x.name === u.name);
@@ -168,13 +198,11 @@ class Agent {
       else if (err instanceof Anthropic.RateLimitError) emit({ type: 'error', text: 'Rate limited by the API. Wait a moment and try again.' });
       else if (err instanceof Anthropic.APIError) emit({ type: 'error', text: `API error ${err.status ?? ''}: ${err.message}` });
       else emit({ type: 'error', text: String(err.message || err) });
-      // keep the history valid: a user turn must not be left without its tool results
-      while (messages.length && messages[messages.length - 1].role === 'assistant' && Array.isArray(messages[messages.length - 1].content) && messages[messages.length - 1].content.some((b) => b.type === 'tool_use')) messages.pop();
     } finally {
       this.abort = null;
     }
-    return messages;
+    return dropUnanswered(messages);
   }
 }
 
-module.exports = { Agent, MODELS, TOOLS, SYSTEM, validate };
+module.exports = { Agent, MODELS, TOOLS, SYSTEM, validate, dropUnanswered };

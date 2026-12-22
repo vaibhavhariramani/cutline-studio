@@ -1,7 +1,7 @@
 // What the assistant's tools do. Each call becomes one undoable change.
 import { editor, clock, commit, undo } from './store.js';
 import * as TL from '@cutline/engine';
-import { addMediaClip, addTextClip, importMedia, P, addEffect, patchEffect, removeEffect, setTransition } from './actions.js';
+import { addMediaClip, addTextClip, importMedia, P, addEffect, patchEffect, removeEffect, setTransition, canFlip, duplicateClip, findBeats, findSilences, cutSilences, freezeFrame } from './actions.js';
 import { EFFECTS, FILTERS, TRANSITIONS, effectLabel } from '@cutline/engine';
 import { seek, pause } from './playback.js';
 import { snapshot } from './components/Preview.jsx';
@@ -10,7 +10,10 @@ const r3 = (x) => Math.round(x * 1000) / 1000;
 const summary = (p, c) => {
   const m = c.mediaId ? TL.mediaOf(p, c.mediaId) : null;
   const o = { id: c.id, track: c.trackId, kind: c.kind, start: r3(c.start), end: r3(TL.clipEnd(c)) };
-  if (c.kind === 'text') o.text = c.text.content; else { o.media = m?.name; o.in = r3(c.in); o.out = r3(c.out); }
+  if (c.kind === 'text') o.text = c.text.content;
+  else if (c.kind === 'caption') { const s = (c.caption?.words || []).map((w) => w.text).join(' '); o.text = s.length > 300 ? `${s.slice(0, 300)}…` : s; }
+  else { o.media = m?.name; o.in = r3(c.in); o.out = r3(c.out); }
+  if (c.flip?.h || c.flip?.v) o.flip = { horizontal: Boolean(c.flip.h), vertical: Boolean(c.flip.v) };
   if (c.label && c.kind !== 'text') o.label = c.label;
   const k = Object.keys(c.keyframes || {}).filter((x) => c.keyframes[x].length);
   if (k.length) o.keyframed = k;
@@ -23,6 +26,17 @@ const summary = (p, c) => {
   return o;
 };
 const need = (id) => { const c = P().clips.find((x) => x.id === id); if (!c) throw new Error(`no clip with id ${id}`); return c; };
+const plain = (s) => s.toLowerCase().replace(/[^\p{L}\p{M}\p{N}]+/gu, ' ').trim();
+// where the words of a query are said in a caption clip: each run of consecutive words that matches
+function saidIn(c, words) {
+  const list = c.caption?.words || [], out = [];
+  for (let i = 0; i + words.length <= list.length; i++) {
+    if (!words.every((w, j) => plain(list[i + j].text).includes(w))) continue;
+    const a = list[i], b = list[i + words.length - 1];
+    out.push({ id: c.id, start: r3(c.start + a.start), end: r3(c.start + b.end), text: list.slice(Math.max(0, i - 4), i + words.length + 4).map((x) => x.text).join(' '), track: c.trackId });
+  }
+  return out;
+}
 const color = (v) => (v === 'none' ? null : v);
 
 const TOOLS = {
@@ -33,6 +47,8 @@ const TOOLS = {
       playhead: r3(clock.get().t), selected_clip: editor.get().selection,
       tracks: [...p.tracks].map((t, i) => ({ id: t.id, kind: t.kind, name: t.name, order: t.kind === 'audio' ? undefined : i, clips: p.clips.filter((c) => c.trackId === t.id).length, muted: t.muted || undefined, hidden: t.hidden || undefined })),
       media: p.media.slice(0, 80).map((m) => ({ id: m.id, name: m.name, kind: m.kind, duration: r3(m.duration), size: m.width ? `${m.width}x${m.height}` : undefined })),
+      markers: p.markers?.length ? p.markers.filter((m) => m.kind !== 'beat').slice(0, 60).map((m) => ({ time: m.t, label: m.label })) : undefined,
+      beat_markers: p.markers?.filter((m) => m.kind === 'beat').length || undefined,
       note: p.media.length > 80 ? `${p.media.length - 80} more media not listed` : undefined,
     };
   },
@@ -53,7 +69,9 @@ const TOOLS = {
         if (s.includes(q)) hits.push(caps[i]);
       }
     }
-    return { matches: hits.slice(0, limit).map((c) => ({ id: c.id, start: r3(c.start), end: r3(TL.clipEnd(c)), text: c.text.content, track: c.trackId })) };
+    const said = plain(query) ? p.clips.filter((c) => c.kind === 'caption').flatMap((c) => saidIn(c, plain(query).split(' '))) : [];
+    const matches = [...hits.map((c) => ({ id: c.id, start: r3(c.start), end: r3(TL.clipEnd(c)), text: c.text.content, track: c.trackId })), ...said].sort((a, b) => a.start - b.start);
+    return { total: matches.length, matches: matches.slice(0, limit) };
   },
   add_text({ text, start, duration, preset = 'title', track_id, x, y, size, color: col, accent, background, fade_in, fade_out }) {
     if (duration <= 0) throw new Error('duration must be positive');
@@ -72,21 +90,26 @@ const TOOLS = {
     const c = addMediaClip(id, start, track_id, { in: inn, out, volume });
     return { added: summary(P(), c) };
   },
-  update_clip({ clip_id, start, in: inn, out, duration, track_id, speed, volume, opacity, x, y, scale, rotation, fade_in, fade_out, text, size, color: col, accent, background, label }) {
+  update_clip({ clip_id, start, in: inn, out, duration, track_id, speed, volume, opacity, x, y, scale, rotation, fade_in, fade_out, text, size, color: col, accent, background, label, flip_horizontal, flip_vertical }) {
     const p = P(), c = need(clip_id);
+    if (c.kind === 'caption' && [inn, out, duration, speed, volume, opacity, x, y, scale, rotation, text].some((v) => v !== undefined)) throw new Error('a caption clip can only be moved in time or renamed here; its words and look are edited in the Inspector');
     const patch = {}, tf = {};
     if (inn !== undefined) patch.in = Math.max(0, inn);
     if (out !== undefined) patch.out = out;
     if (duration !== undefined) patch.out = (patch.in ?? c.in) + duration * (speed ?? c.speed ?? 1);
     if (speed !== undefined) patch.speed = Math.max(0.25, Math.min(4, speed));
     if (start !== undefined) patch.start = Math.max(0, TL.snap(start, p.settings.fps));
-    if (track_id !== undefined) { const t = TL.trackOf(p, track_id); if (!t) throw new Error(`no track ${track_id}`); if ((t.kind === 'audio') !== (c.kind === 'audio') || (t.kind === 'effect') !== (c.kind === 'effect')) throw new Error(`a ${c.kind} clip cannot go on a ${t.kind} track`); patch.trackId = track_id; }
+    if (track_id !== undefined) { const t = TL.trackOf(p, track_id); if (!t) throw new Error(`no track ${track_id}`); if ((t.kind === 'audio') !== (c.kind === 'audio') || (t.kind === 'effect') !== (c.kind === 'effect') || (t.kind === 'caption') !== (c.kind === 'caption')) throw new Error(`a ${c.kind} clip cannot go on a ${t.kind} track`); patch.trackId = track_id; }
     if (volume !== undefined) patch.volume = Math.max(0, Math.min(2, volume));
     if (opacity !== undefined) patch.opacity = Math.max(0, Math.min(1, opacity));
     for (const [k, v] of Object.entries({ x, y, scale, rotation })) if (v !== undefined) tf[k] = v;
     if (Object.keys(tf).length) patch.transform = tf;
     if (fade_in !== undefined) patch.fadeIn = Math.max(0, fade_in);
     if (fade_out !== undefined) patch.fadeOut = Math.max(0, fade_out);
+    if (flip_horizontal !== undefined || flip_vertical !== undefined) {
+      if (!canFlip(p, c)) throw new Error('only video and image clips can be mirrored');
+      patch.flip = { h: flip_horizontal ?? Boolean(c.flip?.h), v: flip_vertical ?? Boolean(c.flip?.v) };
+    }
     if (label !== undefined) patch.label = label;
     if (c.kind === 'text') {
       const t = { ...c.text };
@@ -200,6 +223,34 @@ const TOOLS = {
     need(clip_id);
     const w = setTransition(clip_id, type === 'none' ? null : type, duration);
     return w ? { transition: { type: w.type, from: w.a ? w.a.id : 'nothing', start: r3(w.t0), end: r3(w.t1) } } : { removed: true };
+  },
+  async remove_silences({ clip_ids, threshold_db = -35, min_silence = 0.5, padding = 0.12 }) {
+    clip_ids?.forEach(need);
+    if (!clip_ids) editor.set({ selection: null }); // "every clip", whatever happens to be selected
+    const f = await findSilences({ clipIds: clip_ids, threshold: Math.max(-80, Math.min(-5, threshold_db)), min: Math.max(0.1, min_silence), pad: Math.max(0, Math.min(1, padding)) });
+    if (!f.ranges.length) return { removed: 0, note: 'no pauses found with these settings' };
+    cutSilences(f);
+    return { removed: f.ranges.length, seconds: r3(f.seconds), new_duration: r3(TL.projectDuration(P())), note: 'clip ids and times after the first cut have changed; read them again before using them' };
+  },
+  async find_beats({ clip_id }) {
+    need(clip_id);
+    const r = await findBeats(clip_id);
+    return { bpm: r.bpm, beats: r.times.length, times: r.times.slice(0, 400) };
+  },
+  add_marker({ time, label }) {
+    const p = P();
+    if (!(time >= 0)) throw new Error('time must be 0 or later');
+    commit(TL.toggleMarker(p, time, label || 'Marker'));
+    return { marker: { time: r3(TL.snap(time, p.settings.fps)), label } };
+  },
+  async freeze_frame({ clip_id, time, duration = 2 }) {
+    need(clip_id);
+    return { added: summary(P(), await freezeFrame(clip_id, time, duration)) };
+  },
+  duplicate_clip({ clip_id, start }) {
+    need(clip_id);
+    const c = duplicateClip(clip_id, start);
+    return { added: summary(P(), c) };
   },
   seek({ time }) { pause(); seek(time); return { playhead: r3(clock.get().t) }; },
   async get_frame({ time }) {

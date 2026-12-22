@@ -12,7 +12,7 @@ function read() {
   if (cache) return cache;
   try { cache = JSON.parse(fs.readFileSync(file(), 'utf8')); } catch { cache = {}; }
   cache.recent ??= [];
-  cache.model ??= 'claude-opus-5-5';
+  cache.model ??= 'claude-opus-5-6';
   cache.effort ??= 'medium';
   return cache;
 }
