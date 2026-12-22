@@ -1,6 +1,6 @@
 # Captioner, the caption editor that ships with Cutline Studio, as a web app: http://localhost:5180
 # (The timeline editor itself is a desktop app and does not run in a container.)
-FROM node:24-bookworm-slim AS build
+FROM node:26-bookworm-slim AS build
 WORKDIR /app
 COPY package.json package-lock.json tsconfig.base.json ./
 COPY packages packages
