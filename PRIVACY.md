@@ -1,7 +1,7 @@
 # Privacy policy
 
 Cutline Studio is a video editor that runs on your computer. This policy covers the app as
-distributed through GitHub and the Microsoft Store. Last updated: 16 October 2026.
+distributed through GitHub and the Microsoft Store. Last updated: 22 December 2026.
 
 ## What stays on your computer
 
@@ -21,7 +21,7 @@ Only when you use the Assistant panel, the app sends a request to Anthropic's AP
 
 - what you typed, and the earlier messages of that project's conversation;
 - facts about the project that the assistant asks for: track and clip names, times, the words of
-  text clips (for example captions), media file names;
+  text clips and captions, media file names;
 - when the assistant asks to look at the picture, a small JPEG of the frame in the preview.
 
 Your video and audio files themselves are not uploaded. Anthropic handles this data under its
@@ -30,8 +30,9 @@ your API account. Use of the API is billed to your Anthropic account.
 
 ## Other connections
 
-None. The app does not check for updates or load anything from the internet except the
-Anthropic API requests above. Links in the Help menu open in your browser.
+If you press *Install* in the Captions tab, the app downloads the whisper.cpp speech engine and a speech
+model once. After that captions are made offline. The app does not check for updates or load anything
+else from the internet apart from the Anthropic API requests above. Links in the Help menu open in your browser.
 
 ## Children
 

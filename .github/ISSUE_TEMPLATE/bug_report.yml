@@ -1,0 +1,23 @@
+name: Bug report
+description: Something does not work as it should
+labels: [bug]
+body:
+  - type: textarea
+    id: what
+    attributes: { label: "What happened?", description: "What you did, what you expected, and what you got instead." }
+    validations: { required: true }
+  - type: textarea
+    id: steps
+    attributes: { label: Steps to reproduce, placeholder: "1. Open…\n2. Click…" }
+    validations: { required: true }
+  - type: dropdown
+    id: where
+    attributes: { label: Where, options: [Windows app, From source on Linux, From source on macOS, Web demo, Captioner (Docker or command line)] }
+    validations: { required: true }
+  - type: input
+    id: version
+    attributes: { label: Version, placeholder: "0.3.0" }
+    validations: { required: true }
+  - type: textarea
+    id: extra
+    attributes: { label: Screenshots or error messages, description: "Please remove anything private. Never paste an API key." }

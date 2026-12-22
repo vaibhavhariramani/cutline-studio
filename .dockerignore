@@ -1,0 +1,10 @@
+.git
+**/node_modules
+**/dist
+dist-demo
+**/dist-hosted
+release
+docs
+src
+electron
+build

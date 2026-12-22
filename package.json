@@ -1,8 +1,8 @@
 {
   "name": "cutline-studio",
   "productName": "Cutline Studio",
-  "version": "0.2.0",
-  "description": "A timeline video editor for Windows with a Claude chat assistant that edits for you.",
+  "version": "0.3.0",
+  "description": "A timeline video editor with auto captions, silence removal and a chat assistant that edits for you.",
   "main": "electron/main.cjs",
   "author": "Vaibhav Hariramani",
   "license": "MIT",
@@ -12,7 +12,7 @@
     "build:renderer": "vite build",
     "build:demo": "vite build --mode demo",
     "start": "vite build && electron .",
-    "dist": "vite build && electron-builder --win nsis",
+    "dist": "vite build && electron-builder --win nsis --publish never",
     "dev:app": "vite build && electron .",
     "dist:signed": "vite build && electron-builder --win nsis --config.win.signtoolOptions.certificateSubjectName=\"%CSC_NAME%\"",
     "dist:store": "vite build && node scripts/dist-store.cjs",
@@ -49,7 +49,7 @@
   "allowScripts": {
     "electron@44.13.3": true
   },
-  "homepage": "https://github.com/vaibhavhariramani/cutline-studio",
+  "homepage": "https://vaibhavhariramani.github.io/cutline-studio/",
   "repository": {
     "type": "git",
     "url": "https://github.com/vaibhavhariramani/cutline-studio.git"
