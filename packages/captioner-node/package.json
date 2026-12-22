@@ -15,14 +15,14 @@
     "@expo-google-fonts/playfair-display": "^0.4.2",
     "@expo-google-fonts/poppins": "^0.4.1",
     "@napi-rs/canvas": "^0.1.65",
-    "express": "^4.21.0",
+    "express": "^5.3.0",
     "ffmpeg-static": "^5.2.0",
     "ffprobe-static": "^3.1.0",
     "multer": "^2.5.0",
     "tsx": "^4.19.0"
   },
   "devDependencies": {
-    "@types/express": "^4.17.21",
+    "@types/express": "^5.0.6",
     "@types/ffprobe-static": "^2.0.3",
     "@types/multer": "^2.3.0"
   }
