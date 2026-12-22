@@ -45,23 +45,29 @@ function keyValue(ks, tl) {
   }
   return ks[ks.length - 1].v;
 }
-// A clip's opacity as a filter on its alpha, '' when it is simply opaque. ffmpeg has no per-frame expression
-// for this, so keyframes become a command for every frame where the value changes.
+// how opaque a clip is at local time tl: its opacity (or keyframes) times its fades, as in the preview
+function opacityAt(c, tl) {
+  const d = clipDur(c), t = Math.max(0, Math.min(d, tl)), ks = c.keyframes?.opacity;
+  let v = ks?.length ? keyValue(ks, t) : c.opacity ?? 1;
+  if (c.fadeIn > 0 && t < c.fadeIn) v *= t / c.fadeIn;
+  if (c.fadeOut > 0 && t > d - c.fadeOut) v *= (d - t) / c.fadeOut;
+  return Math.max(0, Math.min(1, v));
+}
+// The same as a filter on the clip's alpha, '' when it is simply opaque. ffmpeg has no per-frame expression
+// for this, so a changing value becomes a command for every frame where it changes. (ffmpeg's own fade filter
+// cannot start before the picture does, which happens when a chunk begins in the middle of a fade.)
 // off = clip start on the stream's clock; [t0, t1) = the part of that clock being drawn.
 let ops = 0;
 function opacityFilter(c, off, t0, t1, fps) {
-  const ks = c.keyframes?.opacity;
-  const clamp = (v) => Math.max(0, Math.min(1, v));
-  if (!ks?.length) { const op = clamp(c.opacity ?? 1); return op < 0.999 ? `colorchannelmixer=aa=${n4(op)}` : ''; }
+  const first = n4(opacityAt(c, t0 - off)), cmds = [];
+  let last = first;
   const name = `colorchannelmixer@op${ops++}`;
-  const cmds = [];
-  let last = n4(clamp(keyValue(ks, t0 - off)));
-  const first = last;
   for (let f = 1; f <= Math.ceil((t1 - t0) * fps); f++) {
-    const t = t0 + f / fps, v = n4(clamp(keyValue(ks, t - off)));
+    const t = t0 + f / fps, v = n4(opacityAt(c, t - off));
     if (v !== last) { cmds.push(`${n4(t - 0.5 / fps)} ${name} aa ${v}`); last = v; }
   }
-  return `${cmds.length ? `sendcmd=c='${cmds.join(';')}',` : ''}${name}=aa=${first}`;
+  if (!cmds.length) return Number(first) > 0.999 ? '' : `colorchannelmixer=aa=${first}`;
+  return `sendcmd=c='${cmds.join(';')}',${name}=aa=${first}`;
 }
 // a file path as a filter option inside a filtergraph: escaped once for the option parser
 // (\ ' :) and again for the graph parser (\ ' [ ] , ;), so names like "It's" work
@@ -261,8 +267,6 @@ async function exportProject({ project, textImages, lutFiles = {}, plan = {}, ca
         else if (Math.abs(sc.e - 1) > 1e-4) f += `,scale=w='max(2,trunc(iw*${sc.e}/2)*2)':h=-2`;
         const op = opacityFilter(c, off, s - T0, e - T0, fps);
         if (op) f += `,${op}`;
-        if (c.fadeIn > 0 && s - T0 <= off + c.fadeIn) f += `,fade=t=in:st=${n4(Math.max(0, off))}:d=${n4(c.fadeIn)}:alpha=1`;
-        if (c.fadeOut > 0 && e - T0 >= off + clipDur(c) - c.fadeOut) f += `,fade=t=out:st=${n4(off + clipDur(c) - c.fadeOut)}:d=${n4(c.fadeOut)}:alpha=1`;
         g += `${f}[${label}];\n`;
         const X = expr(c, 'x', c.transform?.x ?? 0, off, k), Y = expr(c, 'y', c.transform?.y ?? 0, off, k);
         return { x: `(W-w)/2+(${X.e})`, y: `(H-h)/2+(${Y.e})` };
@@ -294,14 +298,11 @@ async function exportProject({ project, textImages, lutFiles = {}, plan = {}, ca
             if (!lut && !fc.length) continue;
             const chain = [lut, ...fc].filter(Boolean).join(',');
             const i = j++, cs = c.start - A, op = opacityFilter(c, cs, s - A, e - A, fps);
-            const fadeIn = c.fadeIn > 0 && s <= c.start + c.fadeIn, fadeOut = c.fadeOut > 0 && e >= c.start + clipDur(c) - c.fadeOut;
-            if (!op && !fadeIn && !fadeOut) {
+            if (!op) {
               g += `[${last}]${chain},format=yuv420p[o${i}];\n`;
             } else {
               let f = `[${last}]split[e${i}a][e${i}b];\n[e${i}b]${chain},format=rgba`;
-              if (op) f += `,${op}`;
-              if (fadeIn) f += `,fade=t=in:st=${n4(cs)}:d=${n4(c.fadeIn)}:alpha=1`;
-              if (fadeOut) f += `,fade=t=out:st=${n4(cs + clipDur(c) - c.fadeOut)}:d=${n4(c.fadeOut)}:alpha=1`;
+              f += `,${op}`;
               g += `${f}[e${i}c];\n[e${i}a][e${i}c]overlay=enable='${on2}'[o${i}];\n`;
             }
             last = `o${i}`;

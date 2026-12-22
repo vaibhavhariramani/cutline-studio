@@ -141,8 +141,8 @@ export function insertTime(p: Project, t: number, d: number): Project {
 /**
  * Hold a picture of the clip at `t` for `duration` seconds: the clip is split there, everything after moves
  * right, and `still` (a picture of that frame, already in the project's media) fills the gap with the clip's
- * position, effects and flip as they were at that moment. Captions running at `t` are split too, so the words
- * after it stay with the speech.
+ * position, effects and flip as they were at that moment. When the clip itself has the sound, captions running
+ * at `t` are split too, so the words after it stay with the speech.
  */
 export function freezeAt(p: Project, clipId: string, t: number, still: Media, duration = 2): { project: Project; clip: Clip } {
   const c = p.clips.find((x) => x.id === clipId);
@@ -150,7 +150,8 @@ export function freezeAt(p: Project, clipId: string, t: number, still: Media, du
   const at = snap(t, p.settings.fps), local = at - c.start;
   const d = Math.max(1 / p.settings.fps, snap(duration, p.settings.fps));
   let cut = splitClip(p, clipId, at);
-  for (const x of p.clips) if (x.kind === 'caption' && !trackOf(p, x.trackId)?.locked) cut = splitClip(cut, x.id, at);
+  const speaks = p.media.find((m) => m.id === c.mediaId)?.hasAudio && c.volume > 0;
+  if (speaks) for (const x of p.clips) if (x.kind === 'caption' && !trackOf(p, x.trackId)?.locked) cut = splitClip(cut, x.id, at);
   const next = insertTime(cut, at, d);
   const hold: Clip = {
     id: uid('c'), trackId: c.trackId, kind: 'video', mediaId: still.id, start: at, in: 0, out: d, speed: 1, volume: 0,

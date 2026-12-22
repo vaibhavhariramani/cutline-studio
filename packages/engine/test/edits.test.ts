@@ -33,7 +33,7 @@ describe('cutting time out', () => {
   });
   it('leaves locked tracks alone and cuts a voice track when asked', () => {
     const p = project([video({ trackId: 'A', kind: 'audio', mediaId: 'a' }), video({ id: 'l', trackId: 'V2' })]);
-    p.tracks[1].locked = true;
+    p.tracks[1]!.locked = true;
     const n = TL.cutRanges(p, [{ start: 2, end: 3 }], { cutTracks: ['A'] });
     expect(n.clips.filter((c) => c.trackId === 'A')).toHaveLength(2);
     expect(n.clips.find((c) => c.id === 'l')).toEqual(p.clips[1]);
@@ -47,13 +47,13 @@ describe('cutting time out', () => {
 
 describe('splitting', () => {
   it('keeps each caption word on its own side and re-times the second half', () => {
-    const [a, b] = TL.splitClip(project([caption()]), 'cap', 4.4).clips;
+    const [a, b] = TL.splitClip(project([caption()]), 'cap', 4.4).clips as [Clip, Clip];
     expect(words(a)).toEqual([['one', 0, 1]]);
     expect(words(b)).toEqual([['two', 0, 0.6], ['three', 3.6, 4.6]]);
   });
   it('keeps a held value held', () => {
     const c = video({ keyframes: { scale: [{ t: 0, v: 1, ease: 'hold' }, { t: 4, v: 2, ease: 'linear' }] } });
-    const b = TL.splitClip(project([c]), 'v1', 2).clips[1];
+    const b = TL.splitClip(project([c]), 'v1', 2).clips[1]!;
     expect(TL.valueAt(b, 'scale', 1)).toBe(1);
     expect(TL.valueAt(b, 'scale', 2)).toBe(2);
   });
@@ -62,7 +62,7 @@ describe('splitting', () => {
 describe('copies, freeze frames, speed, markers', () => {
   it('pastes on the same track when there is room, otherwise on another', () => {
     const p = project([video({ transition: { type: 'fade', duration: 1 } })]);
-    const after = TL.pasteClip(p, p.clips[0], 10), over = TL.pasteClip(p, p.clips[0], 5);
+    const after = TL.pasteClip(p, p.clips[0]!, 10), over = TL.pasteClip(p, p.clips[0]!, 5);
     expect(after.clip).toMatchObject({ trackId: 'V', start: 10 });
     expect(after.clip.transition).toBeUndefined();
     expect(over.clip.trackId).toBe('V2');
@@ -85,8 +85,8 @@ describe('copies, freeze frames, speed, markers', () => {
   it('toggles markers and replaces the beats of one clip', () => {
     let p = TL.toggleMarker(project([video({ start: 2, in: 1 })]), 3, 'chorus');
     expect(TL.toggleMarker(p, 3).markers).toEqual([]);
-    p = TL.setBeatMarkers(p, p.clips[0], [0.5, 1, 2, 30]);
-    p = TL.setBeatMarkers(p, p.clips[0], [1, 2]);
+    p = TL.setBeatMarkers(p, p.clips[0]!, [0.5, 1, 2, 30]);
+    p = TL.setBeatMarkers(p, p.clips[0]!, [1, 2]);
     expect(p.markers!.map((m) => [m.t, m.kind ?? m.label])).toEqual([[2, 'beat'], [3, 'chorus'], [3, 'beat']]);
   });
 });

@@ -15,7 +15,8 @@ const ROW_H = { video: 60, text: 34, caption: 34, effect: 30, audio: 44 };
 
 // what a clip shows inside its block: a filmstrip of its frames and/or the waveform of its sound, for the
 // part of the file it plays (CapCut-style). Frames are tiles of one sprite made once per file.
-function ClipArt({ c, m, w, h, pps, strip }) {
+function ClipArt({ c, m, w, h, pps, strip, thumb }) {
+  if (m?.kind === 'image' && thumb) return <span className="clip-art" aria-hidden><i className="still" style={{ backgroundImage: `url("${thumb}")` }} /></span>;
   if (!m || !strip) return null;
   const D = m.duration || strip.film?.duration || strip.wave?.duration || 1;
   const sp = c.speed || 1;
@@ -226,7 +227,7 @@ export default function Timeline() {
     commit({ ...project, tracks: TL.insertTrack(project.tracks, { id: TL.uid(kind[0]), kind, name: `${TL.TRACK_NAME[kind]} ${n}` }) });
   };
 
-  const strips = editor.use((s) => s.strips) || {};
+  const strips = editor.use((s) => s.strips) || {}, thumbs = editor.use((s) => s.thumbs) || {};
   const selClip = project.clips.find((c) => c.id === selection);
   const wins = TL.transitionWindows(project);
   return (
@@ -278,7 +279,7 @@ export default function Timeline() {
                   return (
                     <div key={c.id} data-clip={c.id} className={`clip c-${c.kind}${c.id === selection ? ' sel' : ''}${m?.missing ? ' missing' : ''}`} style={{ left: c.start * pps, width: w }}
                       onPointerDown={(e) => onClipDown(e, c)} onPointerMove={onClipMove} onPointerUp={onClipUp} title={`${c.label || m?.name || ''}\n${short(c.start)} → ${short(TL.clipEnd(c))}`}>
-                      <ClipArt c={c} m={m} w={w} h={ROW_H[tr.kind] - 4} pps={pps} strip={m && strips[m.id]} />
+                      <ClipArt c={c} m={m} w={w} h={ROW_H[tr.kind] - 4} pps={pps} strip={m && strips[m.id]} thumb={m && thumbs[m.id]} />
                       {c.kind !== 'effect' && c.effects?.some((x) => x.on !== false) && w > 18 && <span className="fxb" title={`${c.effects.length} effect(s)`}>fx</span>}
                       {w > 24 && <span className="clabel">{c.kind === 'text' ? c.text?.content?.replace(/\*/g, '') : c.kind === 'caption' ? c.caption?.words?.map((x) => x.text).join(' ') : c.label || m?.name}</span>}
                       {kfs.map((t) => <i key={t} className="kf" style={{ left: t * pps - 4 }} />)}

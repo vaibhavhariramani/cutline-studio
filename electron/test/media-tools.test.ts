@@ -74,6 +74,13 @@ describe('export', () => {
     expect(red(2)).toBeGreaterThan(235);
     expect(Math.abs(red(3) - 64)).toBeLessThan(14);
   });
+  it('carries fades across the ten-second pieces a long export is made in', async () => {
+    const out = await go({ start: 7.5, speed: 1, out: 4, fadeIn: 1, fadeOut: 3 }, 'fade'); // the fade-out runs from 8.5 to 11.5 s
+    const red = (t: number) => pixel(out, t, 40, 90)[0];
+    expect(red(8.45)).toBeGreaterThan(225);
+    expect(Math.abs(red(10) - 127)).toBeLessThan(18);
+    expect(Math.abs(red(10.75) - 64)).toBeLessThan(14);
+  });
   it('uses no filter for an opaque clip and a constant one without keyframes', () => {
     expect(opacityFilter({ opacity: 1 }, 0, 0, 1, 30)).toBe('');
     expect(opacityFilter({ opacity: 0.5 }, 0, 0, 1, 30)).toBe('colorchannelmixer=aa=0.5000');

@@ -11,6 +11,7 @@ import ChatPanel from './components/ChatPanel.jsx';
 import { MediaBin, SettingsModal, ExportModal, ReportModal, ShortcutsModal } from './components/Panels.jsx';
 import Home from './components/Home.jsx';
 import SendModal from './components/SendModal.jsx';
+import { applyTheme } from './lib/theme.js';
 import SilenceModal from './components/SilenceModal.jsx';
 
 const api = window.cutline;
@@ -27,11 +28,12 @@ export default function App() {
   const [settings, setSettings] = useState(null);
   const [booted, setBooted] = useState(false);
 
+  useEffect(() => applyTheme(), []);
   // ── start: settings, then the last project ──
   useEffect(() => {
     (async () => {
       const [s, info] = await Promise.all([api.settings.get(), api.info()]);
-      setSettings({ ...s, models: info.models });
+      setSettings({ ...s, models: info.models, demo: info.demo });
       try { const last = await api.project.last(); if (last) setProject(last); } catch { /* start empty */ }
       setBooted(true);
     })();
@@ -137,6 +139,7 @@ export default function App() {
         <span className="logo">✂ Cutline</span>
         <input className="pname" value={project.name} onChange={(e) => quiet({ ...project, name: e.target.value })} onKeyDown={(e) => e.stopPropagation()} title={path} />
         <span className="dim small">{dirty ? 'Saving…' : 'Saved'}</span>
+        {settings?.demo && <a className="demo-tag" href="https://github.com/vaibhavhariramani/cutline-studio/releases" target="_blank" rel="noreferrer">Browser demo: your files stay in this tab. Get the desktop app to export</a>}
         <span className="grow" />
         <button onClick={() => undo()} disabled={!past} title="Undo (Ctrl+Z)">↶</button>
         <button onClick={() => redo()} disabled={!future} title="Redo (Ctrl+Shift+Z)">↷</button>

@@ -10,6 +10,7 @@
   "scripts": {
     "dev": "vite",
     "build:renderer": "vite build",
+    "build:demo": "vite build --mode demo",
     "start": "vite build && electron .",
     "dist": "vite build && electron-builder --win nsis",
     "dev:app": "vite build && electron .",

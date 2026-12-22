@@ -8,7 +8,8 @@ import * as TL from '@cutline/engine';
 import { addMediaClip, addTextClip, importMedia, textBitmaps, save, exportLuts, exportPlan, applyLibraryItem, importLuts, setTransition } from '../actions.js';
 import { FILTERS, EFFECTS, TRANSITIONS, transitionById, sampleLut } from '@cutline/engine';
 import { loadLut } from '../lib/luts.js';
-import { short } from '../lib/format.js';
+import { short, errText } from '../lib/format.js';
+import { getTheme, setTheme } from '../lib/theme.js';
 
 const api = window.cutline;
 const ICON = { video: '🎞', audio: '♪', image: '🖼' };
@@ -214,6 +215,7 @@ function TransitionsTab() {
 
 export function SettingsModal({ settings, onChange, close }) {
   const [key, setKey] = useState('');
+  const [look, setLook] = useState(getTheme());
   const [err, setErr] = useState(null);
   const models = settings?.models || {};
   async function saveKey(k) {
@@ -224,6 +226,8 @@ export function SettingsModal({ settings, onChange, close }) {
     <div className="modal-bg" onMouseDown={close}>
       <div className="modal" onMouseDown={(e) => e.stopPropagation()}>
         <h3>Settings</h3>
+        <h4>Appearance</h4>
+        <div className="row-btns" role="group" aria-label="Appearance">{[['system', 'Same as the computer'], ['light', 'Light'], ['dark', 'Dark']].map(([k, n]) => <button key={k} className={look === k ? 'on' : ''} aria-pressed={look === k} onClick={() => { setTheme(k); setLook(k); }}>{n}</button>)}</div>
         <h4>Claude API key</h4>
         <p className="small dim">Create one at console.anthropic.com → API keys. It is encrypted with Windows' own data protection and stored only on this computer. Using the assistant is billed to your Anthropic account.</p>
         <div className="row-btns">
@@ -264,7 +268,8 @@ export function ExportModal({ close }) {
   useEffect(() => api.on('export:progress', setProg), []);
   async function go() {
     await save();
-    const out = await api.exporter.choose(project.name);
+    let out;
+    try { out = await api.exporter.choose(project.name); } catch (e) { setErr(errText(e)); return; }
     if (!out) return;
     setErr(null); setDone(null); setProg({ stage: 'Preparing', fraction: 0 });
     const t = clock.get().t;
