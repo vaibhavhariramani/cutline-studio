@@ -1,7 +1,7 @@
 import { useEffect, useState } from 'react';
 import { editor, clock, undo, redo, quiet, commit, toast } from './store.js';
 import * as TL from '@cutline/engine';
-import { save, newProject, openProject, importPipeline, importMedia, splitAtPlayhead, deleteSelection, rippleDeleteSelection, trimAtPlayhead, setProject, goHome, saveThumb, openHyperframes } from './actions.js';
+import { save, newProject, openProject, importPipeline, importMedia, splitAtPlayhead, deleteSelection, rippleDeleteSelection, trimAtPlayhead, setProject, goHome, saveThumb, openHyperframes, copySelection, paste, duplicateClip, toggleMarker } from './actions.js';
 import { toggle, step, seek } from './playback.js';
 import { runTool } from './agentTools.js';
 import Preview from './components/Preview.jsx';
@@ -11,6 +11,8 @@ import ChatPanel from './components/ChatPanel.jsx';
 import { MediaBin, SettingsModal, ExportModal, ReportModal, ShortcutsModal } from './components/Panels.jsx';
 import Home from './components/Home.jsx';
 import SendModal from './components/SendModal.jsx';
+import { applyTheme } from './lib/theme.js';
+import SilenceModal from './components/SilenceModal.jsx';
 
 const api = window.cutline;
 
@@ -26,11 +28,12 @@ export default function App() {
   const [settings, setSettings] = useState(null);
   const [booted, setBooted] = useState(false);
 
+  useEffect(() => applyTheme(), []);
   // ── start: settings, then the last project ──
   useEffect(() => {
     (async () => {
       const [s, info] = await Promise.all([api.settings.get(), api.info()]);
-      setSettings({ ...s, models: info.models });
+      setSettings({ ...s, models: info.models, demo: info.demo });
       try { const last = await api.project.last(); if (last) setProject(last); } catch { /* start empty */ }
       setBooted(true);
     })();
@@ -85,6 +88,11 @@ export default function App() {
       if (k === ' ') { e.preventDefault(); toggle(); }
       else if (ctrl && k.toLowerCase() === 'z') { e.preventDefault(); e.shiftKey ? redo() : undo(); }
       else if (ctrl && k.toLowerCase() === 'y') { e.preventDefault(); redo(); }
+      // words marked in the chat are copied as words
+      else if (ctrl && k.toLowerCase() === 'c') { if (!String(window.getSelection()) && copySelection()) e.preventDefault(); }
+      else if (ctrl && k.toLowerCase() === 'v') { e.preventDefault(); paste(); }
+      else if (ctrl && k.toLowerCase() === 'd') { e.preventDefault(); duplicateClip(); }
+      else if (!ctrl && k.toLowerCase() === 'm') toggleMarker();
       else if (k === 'ArrowLeft') { e.preventDefault(); e.shiftKey ? seek(clock.get().t - 1) : step(-1); }
       else if (k === 'ArrowRight') { e.preventDefault(); e.shiftKey ? seek(clock.get().t + 1) : step(1); }
       else if (k === 'Home') seek(0);
@@ -114,6 +122,7 @@ export default function App() {
       {modal?.type === 'settings' && <SettingsModal settings={settings} onChange={onSettings} close={() => editor.set({ modal: null })} />}
       {modal?.type === 'export' && project && <ExportModal close={() => editor.set({ modal: null })} />}
       {modal?.type === 'send' && project && <SendModal target={modal.target} close={() => editor.set({ modal: null })} />}
+      {modal?.type === 'silence' && project && <SilenceModal close={() => editor.set({ modal: null })} />}
       {modal?.type === 'report' && <ReportModal report={modal.report} close={() => editor.set({ modal: null })} />}
       {modal?.type === 'shortcuts' && <ShortcutsModal close={() => editor.set({ modal: null })} />}
       {busy && <div className="modal-bg"><div className="modal small-modal"><div className="spinner" /> {busy.text}</div></div>}
@@ -130,6 +139,7 @@ export default function App() {
         <span className="logo">✂ Cutline</span>
         <input className="pname" value={project.name} onChange={(e) => quiet({ ...project, name: e.target.value })} onKeyDown={(e) => e.stopPropagation()} title={path} />
         <span className="dim small">{dirty ? 'Saving…' : 'Saved'}</span>
+        {settings?.demo && <a className="demo-tag" href="https://github.com/vaibhavhariramani/cutline-studio/releases" target="_blank" rel="noreferrer">Browser demo: your files stay in this tab. Get the desktop app to export</a>}
         <span className="grow" />
         <button onClick={() => undo()} disabled={!past} title="Undo (Ctrl+Z)">↶</button>
         <button onClick={() => redo()} disabled={!future} title="Redo (Ctrl+Shift+Z)">↷</button>

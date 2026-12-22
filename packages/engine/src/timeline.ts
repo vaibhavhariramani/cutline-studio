@@ -39,7 +39,12 @@ export interface Clip {
   transform: Transform; keyframes: Partial<Record<Prop, Keyframe[]>>;
   fadeIn: number; fadeOut: number; label?: string;
   text?: TextStyle; caption?: CaptionData; effects?: Effect[]; transition?: Transition;
+  /** mirrored left-right (h) or top-bottom (v), before effects */
+  flip?: { h?: boolean; v?: boolean };
 }
+
+/** A point of interest on the ruler. Beat markers belong to the sound they were found in (clipId). */
+export interface Marker { id: string; t: number; label?: string; kind?: 'beat'; clipId?: string }
 
 export interface Media {
   id: string; path: string; name: string; kind: 'video' | 'audio' | 'image';
@@ -54,6 +59,7 @@ export interface Project {
   version: number; name: string; createdAt: string; updatedAt?: string;
   settings: Settings; media: Media[]; tracks: Track[]; clips: Clip[];
   luts?: Array<{ id: string; name: string; path: string }>;
+  markers?: Marker[];
   chat: unknown[]; agentMessages: unknown[];
   view: { pxPerSec: number; playhead: number };
 }
@@ -115,6 +121,14 @@ export function transformAt(clip: Clip, tl: number): Record<Prop, number> {
   if (clip.fadeIn > 0 && tl < clip.fadeIn) o.opacity *= Math.max(0, tl / clip.fadeIn);
   if (clip.fadeOut > 0 && tl > d - clip.fadeOut) o.opacity *= Math.max(0, (d - tl) / clip.fadeOut);
   return o;
+}
+/** How loud a clip is at a moment: its volume times its fades. */
+export function gainAt(clip: Clip, tl: number): number {
+  const d = clipDuration(clip);
+  let g = clip.volume ?? 1;
+  if (clip.fadeIn > 0 && tl < clip.fadeIn) g *= Math.max(0, tl / clip.fadeIn);
+  if (clip.fadeOut > 0 && tl > d - clip.fadeOut) g *= Math.max(0, (d - tl) / clip.fadeOut);
+  return g;
 }
 export function setKeyframe(clip: Clip, prop: Prop, t: number, v: number, ease: Ease = 'linear'): Clip {
   const ks = [...(clip.keyframes?.[prop] || [])].filter((k) => Math.abs(k.t - t) > 1e-4);
@@ -204,18 +218,41 @@ export function rippleDelete(p: Project, ids: string[]): Project {
   }
   return next;
 }
+/** Keyframes of the part of a clip from `local` seconds on, re-timed to start at zero. */
+export function keyframesFrom(c: Clip, local: number): Clip['keyframes'] {
+  const out: Clip['keyframes'] = {};
+  for (const [prop, ks] of Object.entries(c.keyframes || {}) as Array<[Prop, Keyframe[]]>) {
+    if (!ks.length) continue;
+    // a held value must stay held until the next keyframe, not start sliding towards it
+    const before = ks.filter((k) => k.t <= local).pop();
+    out[prop] = [{ t: 0, v: valueAt(c, prop, local), ease: before?.ease === 'hold' ? 'hold' : 'linear' }, ...ks.filter((k) => k.t > local).map((k) => ({ ...k, t: r3(k.t - local) }))];
+  }
+  return out;
+}
+/**
+ * The part of a caption clip between two moments (seconds from its start; `from` may be negative to extend
+ * it). Words are timed from the clip's start, so they are re-timed; a word on the cut goes to the side that
+ * has most of it.
+ */
+export function captionPart(c: Clip, from: number, to: number): Pick<Clip, 'in' | 'out' | 'caption'> {
+  const words = c.caption!.words
+    .filter((w) => { const mid = (w.start + w.end) / 2; return mid >= from && mid < to; })
+    .map((w) => ({ ...w, start: Math.max(0, w.start - from), end: Math.min(to, w.end) - from }));
+  return { in: 0, out: to - from, caption: { ...c.caption!, words } };
+}
 export function splitClip(p: Project, id: string, t: number): Project {
   const c = p.clips.find((x) => x.id === id);
   if (!c || t <= c.start + 0.02 || t >= clipEnd(c) - 0.02) return p;
   const cut = sourceTimeAt(c, t), local = t - c.start;
-  const kfA: Clip['keyframes'] = {}, kfB: Clip['keyframes'] = {};
+  const kfA: Clip['keyframes'] = {}, kfB = keyframesFrom(c, local);
   for (const [prop, ks] of Object.entries(c.keyframes || {}) as Array<[Prop, Keyframe[]]>) {
     const v = valueAt(c, prop, local);
     kfA[prop] = [...ks.filter((k) => k.t < local), { t: r3(local), v, ease: 'linear' }];
-    kfB[prop] = [{ t: 0, v, ease: 'linear' }, ...ks.filter((k) => k.t > local).map((k) => ({ ...k, t: r3(k.t - local) }))];
   }
-  const a: Clip = { ...c, out: cut, keyframes: kfA, fadeOut: 0 };
-  const b: Clip = { ...c, id: uid('c'), start: t, in: cut, keyframes: kfB, fadeIn: 0, transition: undefined };
+  const partA = c.caption ? captionPart(c, 0, local) : { out: cut };
+  const partB = c.caption ? captionPart(c, local, clipDuration(c)) : { in: cut };
+  const a: Clip = { ...c, ...partA, keyframes: kfA, fadeOut: 0 };
+  const b: Clip = { ...c, id: uid('c'), start: t, ...partB, keyframes: kfB, fadeIn: 0, transition: undefined };
   return { ...p, clips: p.clips.flatMap((x) => (x.id === id ? [a, b] : [x])) };
 }
 

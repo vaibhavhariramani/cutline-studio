@@ -5,17 +5,16 @@ You can use it three ways:
 
 - **Web editor** (`captioner serve`): upload, transcribe, fix the transcript, pick a preset, tweak, preview in real time and export.
 - **CLI** (`captioner caption video.mp4`): one command from video to captioned MP4, with `--json` output for scripts.
-- **Claude Code skill**: ask Claude to "caption this talking-head video" and it runs the CLI for you.
+- **Container**: `docker run --rm -p 127.0.0.1:5180:5180 -v captioner:/data ghcr.io/vaibhavhariramani/cutline-studio`, then open http://localhost:5180.
 
 It renders MP4s with burned-in captions, transparent ProRes 4444 / VP9 overlays, SRT, VTT (optionally word-timed), ASS and a timeline JSON.
 CapCut, DaVinci Resolve and Cutline Studio can use these outputs.
 
 ```
-apps/web               React editor (Vite, Tailwind, Zustand)
-packages/core          caption engine: words, grouping, layout, animation, presets, renderer, edits, SRT/VTT/ASS
-packages/node          FFmpeg export, transcription providers, job queue, HTTP API, CLI
+apps/captioner-web     React editor (Vite, Tailwind, Zustand)
+packages/captions      caption engine: words, grouping, layout, animation, presets, renderer, edits, SRT/VTT/ASS
+packages/captioner-node FFmpeg export, transcription providers, job queue, HTTP API, CLI
 services/transcribe    Python faster-whisper engine (+ optional WhisperX), CLI and FastAPI microservice
-.claude/skills         Claude Code skill
 ```
 
 ## Online editor + local companion
@@ -27,7 +26,7 @@ The hosted page is static files. Every transcription, render and file stays on t
 https://your-editor.site  (static files)  ──fetch──▶  http://127.0.0.1:5180  (captioner serve on the user's PC: Whisper, FFmpeg, files)
 ```
 
-1. **Build and host the page:** run `npm run build:hosted`, then upload `apps/web/dist-hosted/` to any static host (Netlify, Vercel, GitHub Pages, Cloudflare Pages).
+1. **Build and host the page:** run `npm run build:hosted -w @captioner/web`, then upload `apps/captioner-web/dist-hosted/` to any static host (Netlify, Vercel, GitHub Pages, Cloudflare Pages).
    It uses relative paths and hash routing, so any sub-path works.
 2. **The user runs the companion**, allowing your site:
 
@@ -58,7 +57,7 @@ Browser support:
 
 ```bash
 npm install
-npm run build:web
+npm run build -w @captioner/web
 npm run captioner -- doctor
 npm run captioner -- serve
 ```
@@ -144,13 +143,6 @@ captioner doctor
 ```
 
 `--style '<json>'` deep-merges overrides into the preset, for example `'{"colors":{"active":"#FFD400"},"layout":{"y":0.6,"maxWords":3}}'`.
-
-### Using it from Claude Code
-
-The skill lives at `.claude/skills/captioner/SKILL.md`. It is active automatically when Claude Code runs inside this repo.
-To use it from any folder, copy it to `~/.claude/skills/captioner/` and run `npm link -w @captioner/node`.
-Then ask something like *"caption ~/Videos/talk.mp4 like a Reel, highlight the key words"*.
-Claude picks a preset, renders, checks stills and fixes mistranscriptions.
 
 ## Using the output in other editors
 

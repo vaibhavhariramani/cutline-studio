@@ -25,7 +25,7 @@ warning. The steps marked **You** need your Microsoft account and identity; the 
    - `Package/Identity/Publisher` (looks like `CN=ABCDEF12-3456-…`)
    - `Package/Properties/PublisherDisplayName` (your publisher name)
 
-   Put them in `store-identity.json` in the project folder (or send them to Claude to do it):
+   Put them in `store-identity.json` in the project folder:
 
    ```json
    { "identityName": "…", "publisher": "CN=…", "publisherDisplayName": "…" }

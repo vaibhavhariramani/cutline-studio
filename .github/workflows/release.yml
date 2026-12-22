@@ -1,0 +1,34 @@
+# Pushing a tag such as v0.3.0 builds the Windows installer and publishes it as a release,
+# with that version's notes from CHANGELOG.md. The installer is unsigned (see docs/SIGNING.md).
+name: Release
+on:
+  push:
+    tags: ['v*']
+
+permissions:
+  contents: write
+
+jobs:
+  windows:
+    runs-on: windows-latest
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 24
+      - name: Check that the tag matches package.json
+        run: test "v$(node -p "require('./package.json').version")" = "$GITHUB_REF_NAME"
+      - run: npm ci
+      - run: node node_modules/ffmpeg-static/install.js
+      - run: npm test
+      - run: npm run dist
+      - name: Publish
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          (cd release && sha256sum *.exe > SHA256SUMS.txt)
+          awk -v v="${GITHUB_REF_NAME#v}" 'index($0, "## [" v "]") == 1 { on = 1; next } /^## \[|^\[/ { on = 0 } on' CHANGELOG.md > notes.md
+          gh release create "$GITHUB_REF_NAME" release/*.exe release/SHA256SUMS.txt --title "Cutline Studio ${GITHUB_REF_NAME#v}" --notes-file notes.md --verify-tag

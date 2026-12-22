@@ -109,6 +109,7 @@ function buildFcpxml({ project, media, textPictures = {}, windows = [], name }) 
         }
       }
       if (c.keyframes?.opacity?.length || (c.opacity ?? 1) < 0.999) notes.add('Opacity is not carried over to Resolve; set it in the Inspector there.');
+      if (c.flip?.h || c.flip?.v) notes.add('Mirrored clips arrive unmirrored in Resolve; use Flip in the Inspector there.');
       cursorF = endF;
       // a transition from this clip into the next one on the track
       const w = windows.find((x) => x.aId === c.id);

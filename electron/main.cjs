@@ -1,4 +1,4 @@
-// Cutline Studio: the main process. Owns the window, files, ffmpeg, settings and the Claude key;
+// Cutline Studio: the main process. Owns the window, files, ffmpeg, settings and the API key;
 // the editor page asks for everything through the narrow API in preload.cjs.
 const path = require('node:path');
 const fs = require('node:fs');
@@ -10,6 +10,7 @@ const { importPipeline } = require('./import-pipeline.cjs');
 const { exportProject } = require('./export.cjs');
 const { Agent, MODELS } = require('./agent.cjs');
 const { scan } = require('./scan.cjs');
+const analyze = require('./analyze.cjs');
 const hyper = require('./hyperframes.cjs');
 const handoffMod = require('./handoff/index.cjs');
 const stt = require('./transcribe.cjs');
@@ -123,7 +124,7 @@ function createWindow() {
     ] },
     { label: 'View', submenu: [{ role: 'reload' }, { role: 'toggleDevTools' }, { type: 'separator' }, { role: 'resetZoom' }, { role: 'zoomIn' }, { role: 'zoomOut' }, { role: 'togglefullscreen' }] },
     { label: 'Help', submenu: [
-      { label: 'Settings and Claude API key…', click: () => send('menu', 'settings') },
+      { label: 'Settings and Anthropic API key…', click: () => send('menu', 'settings') },
       { label: 'Keyboard shortcuts', click: () => send('menu', 'shortcuts') },
       { label: 'Project page', click: () => shell.openExternal('https://github.com/vaibhavhariramani/cutline-studio') },
     ] },
@@ -139,7 +140,7 @@ function callTool(name, input) {
     const id = ++toolSeq;
     pendingTools.set(id, { resolve, reject });
     send('agent:tool-call', { id, name, input });
-    setTimeout(() => { if (pendingTools.has(id)) { pendingTools.delete(id); reject(new Error('the editor did not answer in time')); } }, 60000);
+    setTimeout(() => { if (pendingTools.has(id)) { pendingTools.delete(id); reject(new Error('the editor did not answer in time')); } }, 180000);
   });
 }
 
@@ -276,6 +277,19 @@ function registerIpc() {
   });
   ipcMain.handle('media:proxies', (_, projectPath, media) => { proxies.add(media.filter((m) => fs.existsSync(m.path)), cacheDirFor(projectPath)); return true; });
   ipcMain.handle('media:thumbs', (_, projectPath, media) => { thumbs.add(media, cacheDirFor(projectPath)); return true; });
+
+  ipcMain.handle('media:silences', (_, file, { from, to, threshold, min } = {}) => analyze.silences(file, { from, to, threshold, min }));
+  ipcMain.handle('media:beats', (_, file) => analyze.beats(file));
+  // a frame held on the timeline is a picture the project depends on, so it is kept next to the project
+  // and not in the cache folder, which can be deleted
+  ipcMain.handle('media:still', async (_, projectPath, file, t, name) => {
+    const dir = path.join(path.dirname(projectPath), `${path.basename(projectPath, '.cutline')} - freeze frames`);
+    fs.mkdirSync(dir, { recursive: true });
+    const base = `${String(name || 'frame').replace(/\.[^.]+$/, '').replace(/[^\w .()-]+/g, '').trim().slice(0, 60) || 'frame'} ${Number(t).toFixed(2)}s`;
+    let out = path.join(dir, `${base}.png`);
+    for (let i = 2; fs.existsSync(out); i++) out = path.join(dir, `${base} (${i}).png`);
+    return mediaEntry(await analyze.still(file, Number(t), out), idGen.next('m'));
+  });
 
   // LUT files (.cube) stay where they are; the project keeps their paths
   ipcMain.handle('luts:import', async (_, paths) => {

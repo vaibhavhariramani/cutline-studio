@@ -1,11 +1,11 @@
-// The assistant: describe the edit, Claude makes it with the editor's own tools.
+// The assistant: describe the edit and it is made with the editor's own tools.
 // The conversation is saved in the project, so it is still there after a restart.
 import { useEffect, useRef, useState } from 'react';
 import { editor, quiet } from '../store.js';
 
 const api = window.cutline;
-const TOOL_LABEL = { get_project: 'Reading the project', list_clips: 'Looking at clips', search_text: 'Searching the words', add_text: 'Adding text', add_media: 'Adding media', update_clip: 'Changing a clip', delete_clips: 'Deleting clips', split_clip: 'Splitting a clip', set_keyframes: 'Setting keyframes', punch_in: 'Adding a zoom', add_track: 'Adding a track', seek: 'Moving the playhead', get_frame: 'Looking at the frame', undo: 'Undoing' };
-const SUGGEST = ['Add a title "Moving to Ireland" for the first 3 seconds', 'Zoom in to 115% whenever I say "important"', 'Make all captions a bit bigger', 'Add a slow zoom from 100% to 110% over the first 10 seconds'];
+const TOOL_LABEL = { get_project: 'Reading the project', list_clips: 'Looking at clips', search_text: 'Searching the words', add_text: 'Adding text', add_media: 'Adding media', update_clip: 'Changing a clip', delete_clips: 'Deleting clips', split_clip: 'Splitting a clip', set_keyframes: 'Setting keyframes', punch_in: 'Adding a zoom', add_track: 'Adding a track', seek: 'Moving the playhead', get_frame: 'Looking at the frame', undo: 'Undoing', list_library: 'Looking at the effects', add_effect: 'Adding an effect', edit_effect: 'Changing an effect', set_transition: 'Setting a transition', remove_silences: 'Cutting out silences', find_beats: 'Finding the beats', add_marker: 'Adding a marker', freeze_frame: 'Freezing a frame', duplicate_clip: 'Copying a clip' };
+const SUGGEST = ['Add a title "Moving to Ireland" for the first 3 seconds', 'Zoom in to 115% whenever I say "important"', 'Cut out the long pauses', 'Add a slow zoom from 100% to 110% over the first 10 seconds'];
 
 export default function ChatPanel({ settings, openSettings }) {
   const project = editor.use((s) => s.project);
@@ -60,7 +60,7 @@ export default function ChatPanel({ settings, openSettings }) {
       <div className="chat-list" ref={list}>
         {!settings?.hasKey && (
           <div className="chat-empty">
-            <p><b>Add your Claude API key</b> to edit by describing what you want.</p>
+            <p><b>Add your Anthropic API key</b> to edit by describing what you want.</p>
             <button className="primary" onClick={openSettings}>Open settings</button>
             <p className="dim small">The key is stored encrypted on this computer and is only sent to Anthropic.</p>
           </div>

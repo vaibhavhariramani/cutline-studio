@@ -2,10 +2,11 @@
 // at the playhead (click to add one with the current value), filled = there is one (click to
 // remove it). Changing a value on a property that has keyframes sets a keyframe at the playhead.
 import { useState } from 'react';
-import { editor, clock, commit } from '../store.js';
+import { editor, clock, commit, toast } from '../store.js';
 import * as TL from '@cutline/engine';
 import { seek } from '../playback.js';
-import { round } from '../lib/format.js';
+import { flipSelection, canFlip, findBeats, clearMarkers } from '../actions.js';
+import { round, errText } from '../lib/format.js';
 import { EffectStack, TransitionBox, Slide } from './EffectsEditor.jsx';
 import CaptionInspector from './CaptionInspector.jsx';
 
@@ -30,6 +31,7 @@ function Num({ value, onChange, step = 0.01, min, max, suffix }) {
 export default function Inspector() {
   const project = editor.use((s) => s.project);
   const [tabPick, setTabPick] = useState(null);
+  const [listening, setListening] = useState(false);
   const id = editor.use((s) => s.selection);
   const t = clock.use((s) => s.t);
   const c = project.clips.find((x) => x.id === id);
@@ -63,6 +65,18 @@ export default function Inspector() {
   const txt = c.text;
   const setText = (patch) => upd({ text: { ...txt, ...patch }, ...(patch.content !== undefined ? { label: patch.content.replace(/\*/g, '').slice(0, 40) } : {}) });
   const dur = TL.clipDuration(c);
+  // no longer than what is left of the file
+  const setDuration = (v) => {
+    const out = Math.min(c.in + v * (c.speed || 1), m && m.kind !== 'image' && m.duration ? m.duration : Infinity);
+    if (out > c.in && !TL.overlaps(project, c.trackId, c.start, c.start + (out - c.in) / (c.speed || 1), c.id)) upd({ out });
+  };
+  const setSpeed = (v) => commit(TL.setSpeed(project, c.id, v));
+  const beats = (project.markers || []).filter((k) => k.clipId === c.id).length;
+  async function listen() {
+    setListening(true);
+    try { const r = await findBeats(c.id); toast(`${r.times.length} beats marked, about ${Math.round(r.bpm)} bpm`); } catch (e) { toast(errText(e), 'error'); }
+    setListening(false);
+  }
   const visual = c.kind !== 'audio' && c.kind !== 'effect';
   const tabs = [txt && 'text', c.kind !== 'audio' && 'video', (c.kind === 'audio' || m?.hasAudio) && 'audio', m && m.kind !== 'image' && 'speed', c.kind !== 'audio' && 'effects'].filter(Boolean);
   const tab = tabs.includes(tabPick) ? tabPick : tabs[0];
@@ -84,7 +98,7 @@ export default function Inspector() {
         <section>
           <h4>Clip</h4>
           <label>Start <Num value={c.start} step={1 / fps} onChange={(v) => !TL.overlaps(project, c.trackId, v, v + dur, c.id) && upd({ start: Math.max(0, TL.snap(v, fps)) })} suffix="s" /></label>
-          <label>Duration <Num value={dur} step={1 / fps} onChange={(v) => v > 0 && !TL.overlaps(project, c.trackId, c.start, c.start + v, c.id) && upd({ out: c.in + v * (c.speed || 1) })} suffix="s" /></label>
+          <label>Duration <Num value={dur} step={1 / fps} onChange={setDuration} suffix="s" /></label>
           {m && m.kind !== 'image' && <label>Source in <Num value={c.in} step={1 / fps} onChange={(v) => upd({ in: Math.max(0, Math.min(v, c.out - 0.05)) })} suffix="s" /></label>}
           <label>Fade in <Num value={c.fadeIn || 0} step={0.05} onChange={(v) => upd({ fadeIn: Math.max(0, v) })} suffix="s" /></label>
           <label>Fade out <Num value={c.fadeOut || 0} step={0.05} onChange={(v) => upd({ fadeOut: Math.max(0, v) })} suffix="s" /></label>
@@ -96,15 +110,18 @@ export default function Inspector() {
           <h4>Sound</h4>
           <label>Volume <input type="range" min="0" max="2" step="0.01" value={c.volume ?? 1} onChange={(e) => upd({ volume: Number(e.target.value) })} /> <span className="small">{Math.round((c.volume ?? 1) * 100)}%</span></label>
           <div className="row-btns"><button onClick={() => upd({ volume: 0 })}>Mute clip</button><button onClick={() => upd({ volume: 1 })}>100%</button></div>
+          <h4>Beats</h4>
+          <div className="row-btns"><button onClick={listen} disabled={listening}>{listening ? 'Listening…' : beats ? 'Find beats again' : 'Find beats'}</button>{beats > 0 && <button onClick={() => clearMarkers(c.id)}>Clear {beats} beat markers</button>}</div>
+          <p className="dim small">Marks the beats of a song on the ruler. Clips snap to them when you move or trim.</p>
         </section>
       )}
 
       {tab === 'speed' && (
         <section>
           <h4>Speed</h4>
-          <label>Speed <Num value={c.speed || 1} step={0.05} min={0.25} max={4} onChange={(v) => upd({ speed: Math.max(0.25, Math.min(4, v)) })} suffix="×" /></label>
-          <div className="row-btns speed-presets">{[0.5, 0.75, 1, 1.25, 1.5, 2].map((v) => <button key={v} className={(c.speed || 1) === v ? 'on' : ''} onClick={() => upd({ speed: v })}>{v}×</button>)}</div>
-          <p className="dim small">Duration on the timeline follows the speed: {TL.r3(dur)} s now.</p>
+          <label>Speed <Num value={c.speed || 1} step={0.05} min={0.25} max={4} onChange={setSpeed} suffix="×" /></label>
+          <div className="row-btns speed-presets">{[0.5, 0.75, 1, 1.25, 1.5, 2].map((v) => <button key={v} className={(c.speed || 1) === v ? 'on' : ''} onClick={() => setSpeed(v)}>{v}×</button>)}</div>
+          <p className="dim small">Duration on the timeline follows the speed: {TL.r3(dur)} s now. When it gets longer, later clips on this track move right.</p>
         </section>
       )}
 
@@ -140,6 +157,7 @@ export default function Inspector() {
               </select>
             </label>
           )}
+          {canFlip(project, c) && <div className="row-btns"><button className={c.flip?.h ? 'on' : ''} aria-pressed={Boolean(c.flip?.h)} onClick={() => flipSelection('h')}>⇋ Mirror</button><button className={c.flip?.v ? 'on' : ''} aria-pressed={Boolean(c.flip?.v)} onClick={() => flipSelection('v')}>⥮ Upside down</button></div>}
           <div className="row-btns">
             <button onClick={() => upd({ transform: { x: 0, y: 0, scale: 1, rotation: 0 }, opacity: 1, keyframes: {} })}>Reset transform</button>
             {allKf.length > 0 && <span className="dim small">{allKf.length} keyframe time(s)</span>}

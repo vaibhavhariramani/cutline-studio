@@ -1,0 +1,15 @@
+name: Feature request
+description: An idea that would make editing better
+labels: [enhancement]
+body:
+  - type: textarea
+    id: problem
+    attributes: { label: "What are you trying to do?", description: "The editing task, and what makes it hard today." }
+    validations: { required: true }
+  - type: textarea
+    id: idea
+    attributes: { label: "What would help?" }
+    validations: { required: true }
+  - type: textarea
+    id: others
+    attributes: { label: "How do other editors do it?", description: "Links or screenshots, if you have them." }

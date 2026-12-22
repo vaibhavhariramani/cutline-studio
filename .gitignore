@@ -3,3 +3,7 @@ dist/
 release/
 .cache/
 *.log
+__pycache__/
+*.pyc
+dist-demo/
+dist-hosted/

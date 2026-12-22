@@ -1,5 +1,5 @@
 // App settings that live outside any project: window size, last project, recent projects,
-// Claude model choice and the API key. The key is encrypted with the operating system's
+// model choice and the API key. The key is encrypted with the operating system's
 // credential protection (Electron safeStorage, DPAPI on Windows) and never written in plain text.
 const path = require('node:path');
 const fs = require('node:fs');
@@ -12,7 +12,7 @@ function read() {
   if (cache) return cache;
   try { cache = JSON.parse(fs.readFileSync(file(), 'utf8')); } catch { cache = {}; }
   cache.recent ??= [];
-  cache.model ??= 'claude-opus-5-5';
+  cache.model ??= 'claude-opus-5-6';
   cache.effort ??= 'medium';
   return cache;
 }

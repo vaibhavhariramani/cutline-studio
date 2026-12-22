@@ -1,200 +1,180 @@
-# Cutline Studio
+<div align="center">
 
-A timeline video editor for Windows with a Claude assistant built in. Edit by hand on a
-multi-track timeline, or describe the edit ("put a title over the first three seconds", "zoom
-in whenever I say *important*") and let Claude make it with the editor's own tools. Every change
-it makes is an ordinary, undoable edit you can see on the timeline.
+<img src="docs/banner.jpg" alt="Cutline Studio: the editor window and two vertical videos made with it" width="100%">
 
-**Status: 0.1.0, early.** It works end to end on the machine it was built on (see
-[What has been tested](#what-has-been-tested)). Expect rough edges.
+**A free, open-source video editor. Cut on a real timeline, or describe the edit in a chat and watch it happen as ordinary, undoable changes.**
 
-## What it does
+[![CI](https://img.shields.io/github/actions/workflow/status/vaibhavhariramani/cutline-studio/ci.yml?branch=main&label=CI&color=22c3a6&labelColor=151b21)](https://github.com/vaibhavhariramani/cutline-studio/actions/workflows/ci.yml)
+[![Latest release](https://img.shields.io/github/v/release/vaibhavhariramani/cutline-studio?label=release&color=22c3a6&labelColor=151b21)](https://github.com/vaibhavhariramani/cutline-studio/releases)
+[![Downloads](https://img.shields.io/github/downloads/vaibhavhariramani/cutline-studio/total?label=downloads&color=22c3a6&labelColor=151b21)](https://github.com/vaibhavhariramani/cutline-studio/releases)
+[![License: MIT](https://img.shields.io/badge/license-MIT-22c3a6?labelColor=151b21)](LICENSE)
 
-- **Multi-track timeline**: video, text and audio tracks; move, trim and split clips; drag
-  between tracks; snapping; zoom with Ctrl + wheel; mute, hide and lock tracks; undo / redo.
-- **Keyframes**: position, scale, rotation and opacity, with linear, smooth or hold (jump)
-  easing. Set them in the inspector, with the K key, or by dragging the clip in the preview while
-  keyframes exist.
-- **Preview**: drag a clip to move it, drag its corner to scale it, scroll to zoom it. Large or
-  non-browser media (4K, ProRes, .mov) get small preview copies in the background; video with
-  transparency gets a transparent preview copy.
-- **Text**: title, caption, lower-third and plain styles; outline, box, shadow; `*word*` shows
-  a word in the accent colour. What you see in the preview is exactly what is exported.
-- **Filters, LUTs and effects, each with a strength**: 18 built-in filters (Teal & orange,
-  Cinematic, Film fade, Noir…), your own 3D LUTs (`.cube`), Adjust (exposure, contrast,
-  highlights, shadows, saturation, vibrance, temperature, tint, fade), Colour wash, Blur, Motion
-  blur, RGB split, Vignette, Film grain, Sharpen and Glow. Put them on a clip, or on an **effect
-  clip** on an effect track, which changes everything below it for as long as it lasts (fade it
-  in and out, set its mix). The preview draws with WebGL using the same maths as the export.
-- **Transitions**: 24, including cross dissolve, dip to black, flash, whip, push, zoom, wipes,
-  circle and clock wipes, pixel dissolve. Drag one onto a cut, or pick it in the Inspector; set
-  its length. They use ffmpeg's xfade formulas in both the preview and the export.
-- **Media panel like CapCut's**: thumbnails and waveforms; click a file to play it in the viewer,
-  mark in and out (I / O), and add just that part to the timeline.
-- **Claude assistant**: chat in the side panel. It can read the project, find when something is
-  said (from caption text), add text and media, move, trim, split and delete clips, set
-  keyframes, add punch-in zooms, add and adjust effects, filters and transitions, and look at a
-  frame to judge placement. The conversation is saved with the project.
-- **Export**: MP4 (H.264 + AAC) at the project size, 1080p or 720p, from the original files.
-  Uses the NVIDIA hardware encoder when there is one. Optional loudness levelling to −14 LUFS.
-- **Send to CapCut or DaVinci Resolve** (*Send to…*, or the File menu), to carry on editing
-  there. Clips keep their trims, speed, volume and fades; position, scale and rotation keep
-  their keyframes. **CapCut**: a new CapCut project appears at the top of CapCut's list, with
-  text as editable CapCut text; transitions become CapCut transitions you have already
-  downloaded, where one matches. **Resolve**: an FCPXML timeline to import (*File › Import ›
-  Timeline*, with *Use sizing information* ticked), text as transparent full-frame pictures,
-  transitions as cross dissolves. Neither app can read Cutline's filters, LUTs, effects or
-  effect clips, so by default they are **baked** into copies of the affected clips (in a
-  `<project> - for CapCut` or `- for Resolve` folder next to the project); sending again reuses
-  them. For Resolve without baking, each clip's colour comes as a `.cube` LUT and a small script
-  (*Workspace › Scripts*) puts it back on the clip's first node.
-- **Home page**: recent work with a thumbnail of each project, and a **scan of this computer**
-  that finds AI-assisted projects already on it: Cutline projects, talking-head pipeline projects
-  (one click to import), Hyperframes projects and folders worked on with Claude Code. The scan
-  only reads; it skips system, program and cache folders.
-- **Picks up where you left off**: autosaves a second after every change and reopens the last
-  project, playhead and chat when you start it again.
-- **Imports talking-head-editor projects**: a video made with the
-  talking-head-editor skill pipeline (a Claude Code skill, not yet published) opens as an
-  editable timeline: the source cut into its kept stretches, every graphic as a clip,
-  picture-in-picture and backgrounds as their own layers, zooms as keyframes, captions as text
-  clips, sound effects as audio clips.
+[![Electron 44](https://img.shields.io/badge/Electron-44-8b5bd6?logo=electron&logoColor=white&labelColor=151b21)](https://www.electronjs.org)
+[![React 19](https://img.shields.io/badge/React-19-8b5bd6?logo=react&logoColor=white&labelColor=151b21)](https://react.dev)
+[![Platforms](https://img.shields.io/badge/platforms-Windows%20%7C%20web%20demo%20%7C%20Docker-8b5bd6?labelColor=151b21)](#-get-the-app)
+[![PRs welcome](https://img.shields.io/badge/PRs-welcome-ff4d6d?labelColor=151b21)](CONTRIBUTING.md)
+[![Stars](https://img.shields.io/github/stars/vaibhavhariramani/cutline-studio?label=stars&color=ff4d6d&labelColor=151b21)](https://github.com/vaibhavhariramani/cutline-studio/stargazers)
 
-## New in 0.2
+[![Try the web demo](https://img.shields.io/badge/Try_the_web_demo-22c3a6?style=for-the-badge&logo=googlechrome&logoColor=white)](https://vaibhavhariramani.github.io/cutline-studio/)
+[![Download for Windows](https://img.shields.io/badge/Download_for_Windows-8b5bd6?style=for-the-badge)](https://github.com/vaibhavhariramani/cutline-studio/releases)
+[![Run with Docker](https://img.shields.io/badge/Run_with_Docker-ff4d6d?style=for-the-badge&logo=docker&logoColor=white)](#-run-with-docker)
 
-- **Auto captions, made on this computer.** Captions tab › choose the spoken language (English, Hindi /
-  Hinglish, Marathi, Bengali, Urdu, Tamil, Telugu, Gujarati, Punjabi or automatic) and the writing system
-  (as spoken, Roman Hinglish or native script; never translated) › *Caption*. Speech is turned into
-  word-timed captions with whisper.cpp (installed from the Captions tab on first use) or faster-whisper if
-  you have it. Captions land on their own caption track.
-- **13 animated caption styles,** including word-by-word pop, karaoke fill, bubbles, glow, and three
-  two-tier "keyword" styles (Story Glow, Serif Glow, Lyrical Stack). Keywords are picked automatically and
-  can be switched per word.
-- **Caption editing in the Inspector:** click a word to jump to it, double-click to fix it, make it a
-  keyword, add an emoji, start a new caption at a word or join captions, change font, size, height and
-  colours, switch Devanagari ↔ Roman. Save SRT, WebVTT or styled ASS.
-- **Export includes captions,** drawn by the same engine as the preview.
-- **CapCut-style workspace:** icon library (Media, Audio, Text, Captions, Effects, Transitions, Filters),
-  filmstrips and waveforms on timeline clips, a toolbar with delete-left / delete-right of the playhead (Q /
-  W) and ripple delete (Shift + Delete), tabbed Inspector (Text / Video / Audio / Speed / Effects), canvas
-  ratio menu (9:16, 16:9, 1:1, 4:5, 3:4, 21:9), full-screen preview and a hold-to-compare *Before* button.
-- **Project format 2:** media paths are also stored relative to the project, so a project folder can move
-  to another drive or computer. Older projects open and are upgraded; a project from a newer version is
-  refused rather than damaged.
+</div>
 
-## Install
+## ✨ Features
 
-There is no published installer yet: the first release is waiting on code signing (see
-[docs/SIGNING.md](docs/SIGNING.md)). Until then, build it yourself (below); `npm run dist`
-produces `release/Cutline-Studio-Setup-0.1.0.exe`. An unsigned build makes Windows SmartScreen
-warn about an unknown publisher: choose *More info → Run anyway*. The installer is per-user and
-lets you pick the folder.
+| | Feature | What it does for you |
+|:-:|---|---|
+| 🎞 | **Multi-track timeline** | Move, trim, split and snap video, text, captions, effects and sound, with filmstrips, waveforms and full undo. |
+| 💬 | **Edit by asking** | Type "zoom in whenever I say *important*" and the assistant does it with the editor's own tools (bring your own Anthropic API key). |
+| 🤫 | **Remove silences** | Find every pause in a talking clip and cut them all in one step, with captions and overlays kept in time. |
+| 📝 | **Auto captions** | Word-by-word animated captions in 13 styles, made on your computer, including Hindi and Roman Hinglish. |
+| 🥁 | **Beat markers** | Mark the beats of a song so your cuts snap to the music. |
+| 🎨 | **Filters, LUTs and effects** | 18 looks, your own `.cube` files, blur, glow, grain and more, on one clip or across everything. |
+| 🔀 | **24 transitions** | Dissolves, whips, wipes and circles that look the same in the preview and the export. |
+| ❄️ | **Freeze, mirror and speed** | Hold a frame, flip a shot or run it from 0.25× to 4×, and later clips make room. |
+| ◆ | **Keyframes** | Animate position, scale, rotation and opacity by dragging in the preview. |
+| 📤 | **Export or carry on elsewhere** | Save an MP4 at full quality, or send the timeline to CapCut or DaVinci Resolve. |
 
-## Use the assistant
+Everything in detail: [the guide](docs/GUIDE.md).
 
-1. Create an API key at [console.anthropic.com](https://console.anthropic.com) (API keys).
-2. In Cutline Studio: ⚙ Settings → paste the key → Save key.
-3. Open the **✦ Assistant** tab and describe the edit.
+## 📸 Screenshots
 
-The key is encrypted with Windows' own data protection (DPAPI, via Electron's `safeStorage`)
-and stored only on your computer. It is sent only to Anthropic's API. Using the assistant is
-billed to your Anthropic account; Settings lets you choose Claude Opus 5.5 (default, most
-capable), Sonnet 5.5 (faster, cheaper) or Haiku 5.5 (cheapest), and how hard it thinks.
-`ANTHROPIC_API_KEY` in the environment also works.
+| Edit on the timeline | Cut out every pause |
+|:-:|:-:|
+| ![The editor with a travel video open](docs/screenshots/editor-light.jpg) | ![Remove silences found five pauses](docs/screenshots/silences-light.jpg) |
+| **Animated captions** | **Filters and effects** |
+| ![The captions panel and word list](docs/screenshots/captions-light.jpg) | ![The filter library and effect settings](docs/screenshots/filters-light.jpg) |
+| **Snap cuts to the beat** | **Pick up where you left off** |
+| ![Beat markers on the ruler](docs/screenshots/beats-light.jpg) | ![The home page with recent projects](docs/screenshots/home-light.jpg) |
 
-What it cannot do: hear the audio, generate new footage or motion graphics, or export for you
-(export is always your click).
+<details>
+<summary><b>🌙 Dark mode</b></summary>
+<br>
 
-## Keyboard
+| Editor | Transitions |
+|:-:|:-:|
+| ![The editor in the dark theme](docs/screenshots/editor-dark.jpg) | ![The transition library in the dark theme](docs/screenshots/night-dark.jpg) |
 
-| Key | Does |
-|---|---|
-| Space | Play / pause |
-| ← / → | One frame back / forward (Shift: one second) |
-| S | Split at the playhead |
-| Delete | Delete the selected clip |
-| K | Keyframe every property of the selected clip at the playhead |
-| Ctrl + Z / Ctrl + Shift + Z | Undo / redo |
-| Ctrl + S, Ctrl + E | Save, export |
-| Ctrl + H | Home |
-| Ctrl + wheel | Zoom the timeline |
-| In the media viewer: Space, I, O, Enter, Esc | Play, mark in, mark out, add to the timeline, back |
+</details>
 
-## Files
+<details>
+<summary><b>🖥 Captioner, the caption editor in your browser</b></summary>
+<br>
 
-- A project is one `.cutline` file (JSON). Media stays where it is; the project points to it.
-- *Send to CapCut* writes a project folder in CapCut's own projects folder
-  (`%LOCALAPPDATA%\CapCut\User Data\Projects\com.lveditor.draft`) and adds it to CapCut's list
-  of projects; the list's previous version is kept once as `root_meta_info.json.before-cutline`.
-- Preview copies and export scratch files go in a `<project>.cutline-cache` folder next to it.
-  You can delete that folder at any time; preview copies are made again when needed.
-- Settings (window size, recent projects, the encrypted key) live in
-  `%APPDATA%\Cutline Studio\settings.json`.
+![Captioner with a vertical video and karaoke captions](docs/screenshots/captioner.jpg)
 
-## What has been tested
+</details>
 
-On Windows 11 (RTX 4060 Laptop, 16 GB RAM):
+<sub>Taken from the running app. The sample video was drawn, spoken and scored for this project.</sub>
 
-- Importing a 20-minute 4K talking-head project: 1,512 clips on 14 tracks, 134 media files.
-- Editing by mouse (move, trim, drag in the preview) and every assistant tool, called directly.
-- Closing and reopening: the project, edits and playhead come back.
-- Exports of short ranges at 1080p and 720p, checked frame by frame against the original edit;
-  loudness measured.
-- The home page: thumbnails, and a scan of three drives (37,860 folders in about 9 seconds).
-- The installer: a silent install into a chosen folder, the installed app opening the last
-  project and exporting with its bundled ffmpeg.
-- Effects and transitions: a 32-second vertical reel rebuilt with LUTs, cut blurs, RGB split, a
-  flash, sharpen, vignette and grain, compared frame by frame with the same reel rendered
-  directly with ffmpeg (preview and export); whip, circle and from-nothing text transitions,
-  glow and vignette on text, exported and compared with the preview.
+## 📲 Get the app
 
-Not tested yet:
+| Platform | How | Notes |
+|---|---|---|
+| 🪟 **Windows 10 / 11** | [Download the installer](https://github.com/vaibhavhariramani/cutline-studio/releases) | Not signed yet, so Windows may warn: choose *More info → Run anyway*. |
+| 🌐 **Any browser** | [Open the web demo](https://vaibhavhariramani.github.io/cutline-studio/) | The real editor with a sample project. Your files stay in the tab. Export and the assistant need the desktop app. |
+| 🐳 **Docker** | [Run Captioner](#-run-with-docker) | The caption editor only: upload a video, caption it, download an MP4. |
+| 🐧 **Linux** | [Build from source](#-build-from-source) | Editing and exporting work from source. No package yet. |
+| 🍎 **macOS** | [Build from source](#-build-from-source) | Not tested yet. Reports are welcome. |
 
-- **The assistant against the live API.** The tools were exercised directly; a full chat needs
-  an API key.
-- A full-length 20-minute export (short ranges only). In the busiest stretch, export ran about
-  3.5 times slower than real time at 720p.
-- Other Windows machines, machines without an NVIDIA GPU, and anything by ear.
-- **Opening a sent timeline in DaVinci Resolve 21.** The FCPXML is checked by tests (lanes,
-  whole-frame storylines, positions, keyframes, speed, transitions, volume), but has not been
-  imported into Resolve yet, and Resolve's import of FCPXML transforms and keyframes is known to
-  vary. (A sent go-karting reel did open in CapCut 9.6 and was edited further there; CapCut's
-  text size scale is estimated, so sent text may need a size nudge.)
-
-## Known limits
-
-- Windows only.
-- Opacity keyframes play in the preview but are not exported yet (fades and constant opacity are).
-- Effect strength is set per effect, not animated with keyframes (fade an effect clip instead).
-- No frame blending or motion-interpolated slow motion; speed changes repeat or drop frames.
-- Preview copies of long 4K files take minutes; clips play slowly until theirs is ready.
-- Text uses fonts installed on your computer.
-
-## Repository layout
-
-```
-src/, electron/          the desktop app (React renderer, Electron main process)
-packages/engine          @cutline/engine: timeline model, effects, captions, project migrations (TypeScript)
-packages/captions        @captioner/core: caption grouping, layout, animation, styles, SRT/VTT/ASS
-packages/captioner-node  the stand-alone `captioner` CLI and local companion (see docs/CAPTIONER.md)
-apps/captioner-web       the captioner web editor
-services/transcribe      the faster-whisper helper (Python)
-docs/ASSESSMENT.md       technical assessment and roadmap
-```
-
-`npm test` runs every package's tests; `npm run typecheck` checks the TypeScript packages.
-
-## Build from source
+## 🐳 Run with Docker
 
 ```bash
-npm install
-npm run dev:app      # build the page and start the app
-npm run dist         # build the Windows installer into release/
+docker run --rm -p 127.0.0.1:5180:5180 -v captioner:/data ghcr.io/vaibhavhariramani/cutline-studio
 ```
 
-Electron 44, React 19, Vite, the Anthropic TypeScript SDK, ffmpeg-static / ffprobe-static.
+Open <http://localhost:5180>. This runs **Captioner**, the caption editor that shares its engine with Cutline Studio. The speech model downloads the first time you transcribe, then stays in the `captioner` volume.
 
-## Licence
+## 🛠 Build from source
 
-MIT, see [LICENSE](LICENSE). The installer also ships ffmpeg and ffprobe, which are licensed
-separately (GPL); see [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md).
+You need [Node.js 24](https://nodejs.org).
+
+```bash
+git clone https://github.com/vaibhavhariramani/cutline-studio.git
+cd cutline-studio
+npm install
+npm run dev:app        # build the page and start the desktop app
+```
+
+| Command | Does |
+|---|---|
+| `npm test` | Run every package's tests |
+| `npm run typecheck` | Check the TypeScript packages |
+| `npm run dist` | Build the Windows installer into `release/` |
+| `npm run build:demo` | Build the web demo into `dist-demo/` |
+
+If npm skipped install scripts, run `node node_modules/electron/install.js` and `node node_modules/ffmpeg-static/install.js` once.
+
+## 🧭 How it works
+
+```mermaid
+flowchart LR
+  You([You]) --> UI[Editor<br/>React]
+  You --> Chat[Assistant panel]
+  Chat <--> API[(Anthropic API<br/>your key)]
+  Chat -->|the same undoable edits| Model
+  UI --> Model[Timeline model<br/>@cutline/engine]
+  Model --> Preview[Preview<br/>WebGL]
+  Model --> Export[Export<br/>ffmpeg]
+  Speech[whisper.cpp<br/>on your computer] --> Captions[Caption engine<br/>@captioner/core]
+  Captions --> Preview
+  Captions --> Export
+  Export --> MP4([MP4])
+  Model --> Send([CapCut / Resolve])
+```
+
+```
+cutline-studio
+├── src/                      the editor's interface (React), and src/demo for the browser version
+├── electron/                 the desktop side: files, export, speech, assistant, send to other editors
+├── packages/
+│   ├── engine/               the timeline model, effects and edits, in plain TypeScript
+│   ├── captions/             caption grouping, layout, animation and subtitle files
+│   └── captioner-node/       the captioner command line and local server
+├── apps/captioner-web/       the captioner web editor
+├── services/transcribe/      the faster-whisper helper (Python)
+└── docs/                     guide, captioner manual, signing and store notes
+```
+
+**The clever part** is that the preview and the export never share a renderer, yet they match. The preview has to be instant, so it draws with WebGL. The export has to be exact, so it is an ffmpeg filter graph. Both are worked out from the same small model: colour effects are turned into one lookup table used by both, transitions use the same formulas on each side, and captions are drawn by the same code. The assistant goes through that model too. It never touches a file or a pixel, only calls the edits you could make by hand, so everything it does shows on the timeline and Ctrl + Z takes it back.
+
+## 🗺 Roadmap
+
+- [x] Multi-track timeline, keyframes, effects, LUTs and transitions
+- [x] Auto captions on your own computer
+- [x] Send to CapCut and DaVinci Resolve
+- [x] Silence removal, beat markers and freeze frames
+- [x] Light theme and web demo
+- [ ] Signed Windows installer
+- [ ] macOS and Linux packages
+- [ ] Effect strength keyframes
+- [ ] Smooth slow motion
+- [ ] Export in the browser demo
+
+Have an idea? [Open a feature request](https://github.com/vaibhavhariramani/cutline-studio/issues/new/choose).
+
+## 🤝 Contributing
+
+Bug reports, ideas and pull requests are welcome. [CONTRIBUTING.md](CONTRIBUTING.md) gets you from a clone to a pull request, and the [Code of Conduct](CODE_OF_CONDUCT.md) applies everywhere in the project.
+
+## 🔐 Privacy & security
+
+- No account, no analytics, no telemetry. Projects, media and exports stay on your computer.
+- Captions are made locally. The speech engine is downloaded once, when you ask for it.
+- The assistant is optional. When you use it, your message, facts about the project and sometimes a small picture of the frame go to Anthropic with your own API key. Your video files are not uploaded. The key is encrypted with your system's own data protection.
+
+Read the [privacy policy](PRIVACY.md). To report a vulnerability, see [SECURITY.md](SECURITY.md).
+
+## 📄 License
+
+[MIT](LICENSE) © Vaibhav Hariramani. The installer also contains ffmpeg and ffprobe, which are licensed separately under the GPL: see [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md).
+
+<div align="center">
+<br>
+
+**If Cutline Studio saves you an evening of editing, please ⭐ the repo. It helps other people find it.**
+
+[Web demo](https://vaibhavhariramani.github.io/cutline-studio/) · [Releases](https://github.com/vaibhavhariramani/cutline-studio/releases) · [Guide](docs/GUIDE.md) · [Report a bug](https://github.com/vaibhavhariramani/cutline-studio/issues/new/choose)
+
+</div>

@@ -184,7 +184,7 @@ function buildDraft({ project, media, fonts = {}, transitions = new Map(), versi
       const d = clipDur(c), sp = c.speed || 1;
       total = Math.max(total, c.start + d);
       const tf0 = { x: c.keyframes?.x?.[0]?.v ?? c.transform?.x ?? 0, y: c.keyframes?.y?.[0]?.v ?? c.transform?.y ?? 0, scale: c.keyframes?.scale?.[0]?.v ?? c.transform?.scale ?? 1, rotation: c.keyframes?.rotation?.[0]?.v ?? c.transform?.rotation ?? 0 };
-      const clip = { scale: { x: tf0.scale, y: tf0.scale }, rotation: tf0.rotation, transform: { x: tf0.x / (W / 2), y: -tf0.y / (H / 2) }, flip: { vertical: false, horizontal: false }, alpha: c.opacity ?? 1 };
+      const clip = { scale: { x: tf0.scale, y: tf0.scale }, rotation: tf0.rotation, transform: { x: tf0.x / (W / 2), y: -tf0.y / (H / 2) }, flip: { vertical: Boolean(c.flip?.v), horizontal: Boolean(c.flip?.h) }, alpha: c.opacity ?? 1 };
       if (c.kind === 'text') {
         const tm = textMaterial(c.text, textScale, fonts[c.id]);
         add('texts', tm);

@@ -53,7 +53,7 @@ export function framePlan(p, t, elOf, wins = TL.transitionWindows(p), { bypassFx
     const el = c.kind === 'text' ? imageEl(b.bitmap.url) : m?.kind === 'image' ? imageEl(srcOf(m)) : elOf(c);
     const spec = bypassFx ? null : lutSpec(p, c.effects);
     return { type: 'layer', c, m, el, tf, bw: b.w, bh: b.h, w: b.w * tf.scale, h: b.h * tf.scale, cx: p.settings.width / 2 + tf.x, cy: p.settings.height / 2 + tf.y,
-      scale: tf.scale, rotation: tf.rotation, opacity: tf.opacity, lutSpec: spec, fx: bypassFx ? [] : pictureFx(c.effects) };
+      scale: tf.scale, rotation: tf.rotation, opacity: tf.opacity, mirror: c.flip, lutSpec: spec, fx: bypassFx ? [] : pictureFx(c.effects) };
   };
   for (const tr of p.tracks) {
     if (tr.kind === 'audio' || tr.hidden) continue;
@@ -171,7 +171,7 @@ function Composition() {
       const want = Math.max(0, Math.min(maxT, TL.sourceTimeAt(c, Math.max(s, t))));
       const ownTime = c.start <= t + 1e-6 && TL.clipEnd(c) > t; // only its own part makes sound
       el.muted = !ownTime || tr?.muted || !(c.volume > 0) || m?.hasAudio === false;
-      el.volume = Math.max(0, Math.min(1, c.volume ?? 1));
+      el.volume = Math.max(0, Math.min(1, TL.gainAt(c, t - c.start))); // with its fades
       if (el.readyState < 1) continue;
       const frozen = TL.sourceTimeAt(c, t) < 0 || TL.sourceTimeAt(c, t) > maxT; // a transition holds the first or last frame
       if (playing && active && !frozen) {

@@ -23,7 +23,7 @@ Cutline is further along than "early prototype": the editing core is real. What 
 | **Transitions** | 24, using ffmpeg xfade formulas in both the preview and the export | `effects.js`, `export.cjs` |
 | **Text** | 4 presets (title, caption, lower third, plain), stroke/box/shadow, `*accent*` words. Rendered to images so the export matches the preview. | `src/lib/textRender.js` |
 | **Export** | ffmpeg filtergraph in ~10 s chunks joined losslessly; NVENC when present; −14 LUFS option | `electron/export.cjs` |
-| **AI** | Claude agent in the main process (key stays out of the page), ~15 tools executed by the editor as undoable edits, `get_frame` for vision, chat saved in the project | `electron/agent.cjs`, `src/agentTools.js` |
+| **AI** | Assistant in the main process (key stays out of the page), ~15 tools executed by the editor as undoable edits, `get_frame` for vision, chat saved in the project | `electron/agent.cjs`, `src/agentTools.js` |
 | **Interchange (export direction, uncommitted)** | "Send to CapCut" writes a CapCut desktop draft (trims, speed, volume, fades, transforms and keyframes, text, audio; colour and effects baked into clip files; transitions matched to ones CapCut already has). "Send to Resolve" writes FCPXML 1.10 plus a Lua placement script. | `electron/handoff/*` |
 | **Interchange (import direction)** | Imports the talking-head pipeline, the older HTML reel editor and Hyperframes. No CapCut or Resolve import. | `electron/import-*.cjs`, `hyperframes.cjs` |
 | **Home** | Recent projects with thumbnails; disk scan for AI-assisted projects | `src/components/Home.jsx`, `electron/scan.cjs` |
@@ -137,7 +137,7 @@ with the importers and shown in each import report.
    - OpenAI (Responses API with function calling). This is how ChatGPT users get in-app editing.
    - Optional local models through Ollama/LM Studio, for offline use (weaker, but free).
 3. **MCP server shipped with the desktop app** (stdio, plus local HTTP on 127.0.0.1 with the pairing model proven in captioner).
-   - Claude Desktop and Claude Code can then edit the open project.
+   - Other AI apps can then edit the open project.
    - ChatGPT's MCP connectors expect a remote HTTPS server, so for ChatGPT the in-app OpenAI provider is the practical route. Document that honestly.
 4. **Higher-level tools the brief asks for:**
    - `transcribe`, `remove_silences` (ffmpeg silencedetect plus transcript gaps), `find_moments` (transcript search), `auto_reel` (hook selection from the transcript, then cuts to a target length), `apply_caption_style`, `apply_lut`, `beat_markers`.
@@ -161,7 +161,7 @@ transcript; the preview and export draw them with `CaptionRenderer`.
 ## 4. Roadmap
 
 Ordered by impact, dependencies and risk. Sizes are relative (S ≈ days, M ≈ 1–2 weeks, L ≈ 3–5 weeks for one developer
-working with Claude). Every phase ends with tests passing and its features working end to end, not just visible in the UI.
+working with an AI assistant). Every phase ends with tests passing and its features working end to end, not just visible in the UI.
 
 | # | Phase | Size | Why now | Done when |
 |---|---|---|---|---|

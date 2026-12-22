@@ -296,16 +296,18 @@ export class Compositor {
     const tex = L.el && this.source(L.el);
     if (!tex || !(L.opacity > 0)) return;
     const bw = Math.max(1, L.bw * k), bh = Math.max(1, L.bh * k);
-    let src = tex, flip = 0, lut = L.lut;
+    let src = tex, flip = 0, lut = L.lut, fh = Boolean(L.mirror?.h), fv = Boolean(L.mirror?.v); // mirrored before effects, as in the export
     if (L.fx?.length) {
       let f = this.fbo(Math.max(2, Math.round(bw)), Math.max(2, Math.round(bh)));
       this.clear(f);
-      this.drawQuad(f, tex, this.full(f.w, f.h), { lut, blend: false });
+      this.drawQuad(f, tex, [fh ? -f.w : f.w, 0, 0, 0, fv ? -f.h : f.h, 0, fh ? f.w : 0, fv ? f.h : 0, 1], { lut, blend: false });
       f = this.applyFx(f, L.fx, f.w / L.bw);
-      src = f.tex; flip = 1; lut = null;
+      src = f.tex; flip = 1; lut = null; fh = fv = false;
     }
     const w = bw * L.scale, h = bh * L.scale, r = (L.rotation * Math.PI) / 180, c = Math.cos(r), s = Math.sin(r);
-    const a = c * w, b = s * w, cc = -s * h, d = c * h;
+    // a negative axis draws the picture mirrored around its own centre
+    const mw = fh ? -w : w, mh = fv ? -h : h;
+    const a = c * mw, b = s * mw, cc = -s * mh, d = c * mh;
     const cx = L.cx * k, cy = L.cy * k;
     this.drawQuad(dst, src, [a, b, 0, cc, d, 0, cx - 0.5 * (a + cc), cy - 0.5 * (b + d), 1], { flip, opacity: L.opacity, lut });
   }

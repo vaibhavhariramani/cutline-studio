@@ -169,17 +169,110 @@ export function trimAtPlayhead(side) {
   for (const c of targets) {
     if (side === 'left') {
       const local = t - c.start, src = TL.sourceTimeAt(c, t);
-      const keyframes = {};
-      for (const [prop, ks] of Object.entries(c.keyframes || {})) keyframes[prop] = [{ t: 0, v: TL.valueAt(c, prop, local), ease: 'linear' }, ...ks.filter((k) => k.t > local).map((k) => ({ ...k, t: TL.r3(k.t - local) }))];
-      const patch = { start: t, in: src, keyframes, fadeIn: 0, transition: undefined };
-      if (c.kind === 'caption') patch.caption = { ...c.caption, words: c.caption.words.filter((w) => w.end > local).map((w) => ({ ...w, start: Math.max(0, w.start - local), end: w.end - local })) };
-      if (c.kind === 'caption') { patch.in = 0; patch.out = c.out - local; }
+      const patch = { start: t, in: src, keyframes: TL.keyframesFrom(c, local), fadeIn: 0, transition: undefined };
+      if (c.kind === 'caption') Object.assign(patch, TL.captionPart(c, local, TL.clipDuration(c)));
       next = TL.updateClip(next, c.id, patch);
+    } else if (c.kind === 'caption') {
+      next = TL.updateClip(next, c.id, { ...TL.captionPart(c, 0, t - c.start), fadeOut: 0 });
     } else {
       next = TL.updateClip(next, c.id, { out: TL.sourceTimeAt(c, t), fadeOut: 0 });
     }
   }
   commit(next);
+}
+
+// ── copy, paste, duplicate, flip ──
+const selected = () => P()?.clips.find((c) => c.id === editor.get().selection) || null;
+let clipboard = null;
+export function copySelection() {
+  const c = selected();
+  if (!c) return false;
+  clipboard = c;
+  toast('Copied');
+  return true;
+}
+export function paste(at = clock.get().t) {
+  const p = P();
+  if (!clipboard) return null;
+  if (clipboard.mediaId && !TL.mediaOf(p, clipboard.mediaId)) { toast('That clip uses a file that is not in this project. Import the file here first.', 'error'); return null; }
+  const r = TL.pasteClip(p, clipboard, at);
+  commit(r.project, { select: r.clip.id });
+  return r.clip;
+}
+export function duplicateClip(id = editor.get().selection, start) {
+  const p = P(), c = p.clips.find((x) => x.id === id);
+  if (!c) return null;
+  const r = TL.pasteClip(p, c, start ?? TL.clipEnd(c));
+  commit(r.project, { select: r.clip.id });
+  return r.clip;
+}
+export const canFlip = (p, c) => Boolean(c?.mediaId) && c.kind === 'video' && Boolean(TL.mediaOf(p, c.mediaId));
+export function flipSelection(axis) {
+  const p = P(), c = selected();
+  if (canFlip(p, c)) commit(TL.updateClip(p, c.id, { flip: { ...c.flip, [axis]: !c.flip?.[axis] } }));
+}
+
+// ── markers and beats ──
+export function toggleMarker() { commit(TL.toggleMarker(P(), clock.get().t)); }
+export async function findBeats(clipId) {
+  const path = editor.get().path, c0 = P().clips.find((x) => x.id === clipId), m = c0 && TL.mediaOf(P(), c0.mediaId);
+  if (!m || !(m.kind === 'audio' || m.hasAudio)) throw new Error('Choose a clip that has sound.');
+  const { bpm, beats } = await api.media.beats(m.path);
+  // the project may have changed while the file was being listened to
+  const c = editor.get().path === path ? P()?.clips.find((x) => x.id === clipId) : null;
+  if (!c) throw new Error('That clip is no longer on the timeline.');
+  const next = TL.setBeatMarkers(P(), c, beats), found = next.markers.filter((k) => k.clipId === clipId);
+  if (!found.length) throw new Error('No steady beat was found in this clip.');
+  commit(next);
+  return { bpm, times: found.map((k) => k.t) };
+}
+export function clearMarkers(clipId) {
+  const p = P();
+  if (p.markers?.length) commit({ ...p, markers: clipId ? p.markers.filter((m) => m.clipId !== clipId) : [] });
+}
+
+// ── freeze frame ──
+export async function freezeFrame(clipId, time, duration = 2) {
+  const p = P(), path = editor.get().path, t = TL.snap(time ?? clock.get().t, p.settings.fps);
+  const usable = (c) => c.kind === 'video' && TL.mediaOf(p, c.mediaId)?.kind === 'video' && t >= c.start - 1e-6 && t < TL.clipEnd(c) - 1e-6 && !TL.trackOf(p, c.trackId)?.locked;
+  const c0 = clipId ? p.clips.find((c) => c.id === clipId && usable(c)) : (usable(selected() || {}) && selected()) || TL.activeClips(p, t).filter(usable).pop();
+  if (!c0) throw new Error('Put the playhead over a video clip to freeze its picture.');
+  if (!(duration > 0)) throw new Error('The hold must be longer than zero seconds.');
+  const m = TL.mediaOf(p, c0.mediaId);
+  const still = await api.media.still(path, m.path, TL.sourceTimeAt(c0, t), m.name);
+  if (editor.get().path !== path) throw new Error('The project was closed.');
+  const now = P().clips.find((c) => c.id === c0.id);
+  if (!now || t < now.start - 1e-6 || t >= TL.clipEnd(now)) throw new Error('That clip has moved; try again.');
+  const r = TL.freezeAt(P(), c0.id, t, still, duration);
+  commit(r.project, { select: r.clip.id });
+  api.media.thumbs(path, [still]);
+  return r.clip;
+}
+
+// ── silence ──
+// The silent parts of clips, as stretches of the timeline to cut. With no ids: the selected clip, or else every
+// clip with sound on the lowest unlocked video track that has any.
+export async function findSilences({ clipIds, threshold = -35, min = 0.5, pad = 0.12 } = {}) {
+  const p = P(), path = editor.get().path;
+  const sounds = (c) => { const m = TL.mediaOf(p, c.mediaId); return Boolean(m && !m.missing && (m.kind === 'audio' || m.hasAudio) && (c.volume ?? 1) > 0 && !TL.trackOf(p, c.trackId)?.locked); };
+  const main = p.tracks.find((t) => t.kind === 'video' && p.clips.some((c) => c.trackId === t.id && sounds(c)));
+  const clips = clipIds ? p.clips.filter((c) => clipIds.includes(c.id) && sounds(c)) : selected() ? [selected()].filter(sounds) : p.clips.filter((c) => c.trackId === main?.id && sounds(c));
+  if (!clips.length) throw new Error('Choose a clip that has sound (not muted, and not on a locked track).');
+  const ranges = [];
+  for (const c of clips) {
+    const quietParts = await api.media.silences(TL.mediaOf(p, c.mediaId).path, { from: c.in, to: c.out, threshold, min: min * (c.speed || 1) });
+    ranges.push(...TL.silenceRanges(c, quietParts, { pad, min, fps: p.settings.fps }));
+  }
+  if (editor.get().path !== path || P().clips !== p.clips) throw new Error('The timeline changed while listening; try again.');
+  const merged = TL.mergeRanges(ranges);
+  return { ranges: merged, seconds: merged.reduce((s, r) => s + r.end - r.start, 0), clips: clips.length, cutTracks: [...new Set(clips.filter((c) => c.kind === 'audio').map((c) => c.trackId))], of: p.clips };
+}
+export function cutSilences({ ranges, cutTracks, of }) {
+  const p = P();
+  if (p.clips !== of) throw new Error('The timeline changed since the silences were found; press Find again.');
+  const t = clock.get().t;
+  commit(TL.cutRanges(p, ranges, { cutTracks }), { select: null });
+  clock.set({ t: TL.snap(TL.timeAfterCuts(ranges, t), p.settings.fps) });
 }
 
 // text bitmaps for the exporter

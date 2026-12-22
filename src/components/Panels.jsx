@@ -8,7 +8,8 @@ import * as TL from '@cutline/engine';
 import { addMediaClip, addTextClip, importMedia, textBitmaps, save, exportLuts, exportPlan, applyLibraryItem, importLuts, setTransition } from '../actions.js';
 import { FILTERS, EFFECTS, TRANSITIONS, transitionById, sampleLut } from '@cutline/engine';
 import { loadLut } from '../lib/luts.js';
-import { short } from '../lib/format.js';
+import { short, errText } from '../lib/format.js';
+import { getTheme, setTheme } from '../lib/theme.js';
 
 const api = window.cutline;
 const ICON = { video: '🎞', audio: '♪', image: '🖼' };
@@ -214,6 +215,7 @@ function TransitionsTab() {
 
 export function SettingsModal({ settings, onChange, close }) {
   const [key, setKey] = useState('');
+  const [look, setLook] = useState(getTheme());
   const [err, setErr] = useState(null);
   const models = settings?.models || {};
   async function saveKey(k) {
@@ -224,7 +226,9 @@ export function SettingsModal({ settings, onChange, close }) {
     <div className="modal-bg" onMouseDown={close}>
       <div className="modal" onMouseDown={(e) => e.stopPropagation()}>
         <h3>Settings</h3>
-        <h4>Claude API key</h4>
+        <h4>Appearance</h4>
+        <div className="row-btns" role="group" aria-label="Appearance">{[['system', 'Same as the computer'], ['light', 'Light'], ['dark', 'Dark']].map(([k, n]) => <button key={k} className={look === k ? 'on' : ''} aria-pressed={look === k} onClick={() => { setTheme(k); setLook(k); }}>{n}</button>)}</div>
+        <h4>Anthropic API key</h4>
         <p className="small dim">Create one at console.anthropic.com → API keys. It is encrypted with Windows' own data protection and stored only on this computer. Using the assistant is billed to your Anthropic account.</p>
         <div className="row-btns">
           <input type="password" placeholder={settings?.hasKey ? '•••••••• (a key is saved)' : 'sk-ant-…'} value={key} onChange={(e) => setKey(e.target.value)} onKeyDown={(e) => e.stopPropagation()} style={{ flex: 1 }} />
@@ -242,7 +246,7 @@ export function SettingsModal({ settings, onChange, close }) {
             <option value="low">Effort: low</option><option value="medium">Effort: medium</option><option value="high">Effort: high</option>
           </select>
         </div>
-        <p className="small dim">Opus is the most capable; Sonnet is faster and cheaper; Haiku is the cheapest. Medium effort suits most edits.</p>
+        <p className="small dim">Opus is the most capable; Sonnet is faster and cheaper; Haiku is the cheapest. Medium effort suits most edits. The 5.6 models need an Anthropic account that keeps data for 30 days, which is the normal setting; if yours has zero data retention, choose a 5.5 model.</p>
         <div className="row-btns end"><button onClick={close}>Done</button></div>
       </div>
     </div>
@@ -264,7 +268,8 @@ export function ExportModal({ close }) {
   useEffect(() => api.on('export:progress', setProg), []);
   async function go() {
     await save();
-    const out = await api.exporter.choose(project.name);
+    let out;
+    try { out = await api.exporter.choose(project.name); } catch (e) { setErr(errText(e)); return; }
     if (!out) return;
     setErr(null); setDone(null); setProg({ stage: 'Preparing', fraction: 0 });
     const t = clock.get().t;
@@ -317,7 +322,7 @@ export function ReportModal({ report, close }) {
 }
 
 export function ShortcutsModal({ close }) {
-  const rows = [['Space', 'Play / pause'], ['← / →', 'One frame back / forward'], ['Shift + ← / →', 'One second back / forward'], ['S', 'Split at the playhead'], ['Delete', 'Delete the selected clip'], ['Ctrl + Z / Ctrl + Shift + Z', 'Undo / redo'], ['Ctrl + S', 'Save (also saves automatically)'], ['Ctrl + E', 'Export'], ['Ctrl + wheel', 'Zoom the timeline'], ['Home / End', 'Start / end'], ['K', 'Keyframe all properties of the selected clip at the playhead']];
+  const rows = [['Space', 'Play / pause'], ['← / →', 'One frame back / forward'], ['Shift + ← / →', 'One second back / forward'], ['S', 'Split at the playhead'], ['Q / W', 'Delete left / right of the playhead'], ['Delete', 'Delete the selected clip'], ['Shift + Delete', 'Delete and close the gap'], ['Ctrl + C / Ctrl + V', 'Copy the clip / paste it at the playhead'], ['Ctrl + D', 'Duplicate the clip'], ['M', 'Add or remove a marker at the playhead'], ['Ctrl + Z / Ctrl + Shift + Z', 'Undo / redo'], ['Ctrl + S', 'Save (also saves automatically)'], ['Ctrl + E', 'Export'], ['Ctrl + wheel', 'Zoom the timeline'], ['Home / End', 'Start / end'], ['K', 'Keyframe all properties of the selected clip at the playhead']];
   return (
     <div className="modal-bg" onMouseDown={close}>
       <div className="modal" onMouseDown={(e) => e.stopPropagation()}>

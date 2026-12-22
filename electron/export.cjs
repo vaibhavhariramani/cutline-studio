@@ -3,7 +3,7 @@
 // visible in that chunk are open at once; the chunks are joined without re-encoding. Every clip
 // that overlaps a chunk is read from the right point of its source, so a chunk can start anywhere
 // (but never inside a transition). Keyframes become per-frame ffmpeg expressions (scale, position,
-// rotation; opacity by fades or a constant). The sound is mixed in one pass over the whole timeline.
+// rotation) or, for opacity, a list of per-frame commands. The sound is mixed in one pass over the whole timeline.
 //
 // Effects: the editor sends each clip's colour effects as one .cube LUT (lutFiles) and its picture
 // effects with their strength applied (plan.fx); effect clips filter everything below them;
@@ -32,6 +32,44 @@ function expr(clip, prop, base, off, scale = 1) {
     e = `if(lt(t,${T(b.t)}),${v(a.v)}+(${v(b.v - a.v)})*${curve},${e})`;
   }
   return { e: `if(lt(t,${T(ks[0].t)}),${v(ks[0].v)},${e})`, animated: true };
+}
+// a keyframe track's value at local time tl (the same curves as the preview's valueAt)
+function keyValue(ks, tl) {
+  if (tl <= ks[0].t) return ks[0].v;
+  for (let i = 0; i < ks.length - 1; i++) {
+    const a = ks[i], b = ks[i + 1];
+    if (tl >= a.t && tl < b.t) {
+      const u = (tl - a.t) / (b.t - a.t);
+      return a.v + (b.v - a.v) * (a.ease === 'hold' ? 0 : a.ease === 'ease' ? u * u * (3 - 2 * u) : u);
+    }
+  }
+  return ks[ks.length - 1].v;
+}
+// how opaque a clip is at local time tl: its opacity (or keyframes) times its fades, as in the preview
+function opacityAt(c, tl) {
+  const d = clipDur(c), t = Math.max(0, Math.min(d, tl)), ks = c.keyframes?.opacity;
+  let v = ks?.length ? keyValue(ks, t) : c.opacity ?? 1;
+  if (c.fadeIn > 0 && t < c.fadeIn) v *= t / c.fadeIn;
+  if (c.fadeOut > 0 && t > d - c.fadeOut) v *= (d - t) / c.fadeOut;
+  return Math.max(0, Math.min(1, v));
+}
+// The same as a filter on the clip's alpha, '' when it is simply opaque. ffmpeg has no per-frame expression
+// for this, so a changing value becomes a command for every frame where it changes. (ffmpeg's own fade filter
+// cannot start before the picture does, which happens when a chunk begins in the middle of a fade.)
+// off = clip start on the stream's clock; [t0, t1) = the part of that clock being drawn.
+let ops = 0;
+function opacityFilter(c, off, t0, t1, fps) {
+  const first = n4(opacityAt(c, t0 - off)), cmds = [];
+  let last = first;
+  // ffmpeg 6.0 (the macOS build) knows a filter written as filter@id by its id alone, other versions by the
+  // whole name. A command for a name that isn't there is ignored, so each one is sent to both.
+  const id = `op${ops++}`, name = `colorchannelmixer@${id}`;
+  for (let f = 1; f <= Math.ceil((t1 - t0) * fps); f++) {
+    const t = t0 + f / fps, v = n4(opacityAt(c, t - off));
+    if (v !== last) { cmds.push(`${n4(t - 0.5 / fps)} ${name} aa ${v},${id} aa ${v}`); last = v; }
+  }
+  if (!cmds.length) return Number(first) > 0.999 ? '' : `colorchannelmixer=aa=${first}`;
+  return `sendcmd=c='${cmds.join(';')}',${name}=aa=${first}`;
 }
 // a file path as a filter option inside a filtergraph: escaped once for the option parser
 // (\ ' :) and again for the graph parser (\ ' [ ] , ;), so names like "It's" work
@@ -67,7 +105,7 @@ function fxChain(fx, k, { enable, alpha } = {}) {
 
 async function exportProject({ project, textImages, lutFiles = {}, plan = {}, captions = null, out, opts = {}, onProgress, signal }) {
   warned.clear();
-  lbl = 0;
+  lbl = 0; ops = 0;
   const S = project.settings;
   const W = even(opts.width || S.width), H = even(opts.height || S.height), fps = opts.fps || S.fps;
   const k = W / S.width;
@@ -194,6 +232,7 @@ async function exportProject({ project, textImages, lutFiles = {}, plan = {}, ca
           if (m.kind === 'image') args.push('-i', m.path);
         }
         const still = c.kind === 'text' || m?.kind === 'image';
+        const mirror = (c.flip?.h ? ',hflip' : '') + (c.flip?.v ? ',vflip' : '');
         let pre = 0, post = 0;
         if (!still) {
           const maxT = Math.max(0.05, (m.duration || 0) - 0.05);
@@ -210,13 +249,13 @@ async function exportProject({ project, textImages, lutFiles = {}, plan = {}, ca
         // scale down first: converting a 4K frame to RGBA before shrinking it costs more than everything else.
         // a still (text or image) is decoded and scaled once, then repeated; looping the file instead re-decodes it every frame
         if (still) {
-          f = `[${idx}:v]scale=${even(fw)}:${even(fh)}:flags=bicubic,format=rgba${lut ? ',' + lut : ''},loop=loop=${Math.ceil((e - s) * fps) + 2}:size=1:start=0,setpts=N/${fps}/TB`;
+          f = `[${idx}:v]scale=${even(fw)}:${even(fh)}:flags=bicubic,format=rgba${mirror}${lut ? ',' + lut : ''},loop=loop=${Math.ceil((e - s) * fps) + 2}:size=1:start=0,setpts=N/${fps}/TB`;
           const fc = fxChain(fx, k, { alpha: true });
           if (fc.length) f += ',' + fc.join(',') + ',format=rgba';
         } else {
           f = `[${idx}:v]setpts=(PTS-STARTPTS)/${n4(sp)},fps=${fps}`;
           if (pre > 0 || post > 0) f += `,tpad=start_mode=clone:start_duration=${n4(pre)}:stop_mode=clone:stop_duration=${n4(post + 0.2)}`;
-          f += `,scale=${even(fw)}:${even(fh)}:flags=bicubic`;
+          f += `,scale=${even(fw)}:${even(fh)}:flags=bicubic${mirror}`;
           if (lut) f += ',' + lut;
           const fc = fxChain(fx, k, { alpha: m.alpha });
           if (fc.length) f += ',' + fc.join(',');
@@ -228,11 +267,8 @@ async function exportProject({ project, textImages, lutFiles = {}, plan = {}, ca
         if (R.animated || Math.abs(c.transform?.rotation ?? 0) > 1e-3) f += `,rotate=a='(${R.e})*PI/180':ow='hypot(iw,ih)':oh=ow:c=none`;
         if (sc.animated) f += `,scale=w='max(2,trunc(iw*(${sc.e})/2)*2)':h='max(2,trunc(ih*(${sc.e})/2)*2)':eval=frame`;
         else if (Math.abs(sc.e - 1) > 1e-4) f += `,scale=w='max(2,trunc(iw*${sc.e}/2)*2)':h=-2`;
-        const op = c.opacity ?? 1;
-        if (op < 0.999) f += `,colorchannelmixer=aa=${n4(op)}`;
-        if (c.fadeIn > 0 && s - T0 <= off + c.fadeIn) f += `,fade=t=in:st=${n4(Math.max(0, off))}:d=${n4(c.fadeIn)}:alpha=1`;
-        if (c.fadeOut > 0 && e - T0 >= off + clipDur(c) - c.fadeOut) f += `,fade=t=out:st=${n4(off + clipDur(c) - c.fadeOut)}:d=${n4(c.fadeOut)}:alpha=1`;
-        if (c.keyframes?.opacity?.length) warnOnce('Opacity keyframes are not exported yet; each clip uses its base opacity and fades.');
+        const op = opacityFilter(c, off, s - T0, e - T0, fps);
+        if (op) f += `,${op}`;
         g += `${f}[${label}];\n`;
         const X = expr(c, 'x', c.transform?.x ?? 0, off, k), Y = expr(c, 'y', c.transform?.y ?? 0, off, k);
         return { x: `(W-w)/2+(${X.e})`, y: `(H-h)/2+(${Y.e})` };
@@ -263,15 +299,12 @@ async function exportProject({ project, textImages, lutFiles = {}, plan = {}, ca
             const lut = lutFiles[c.id] ? `lut3d=file=${escPath(lutFiles[c.id])}:interp=trilinear:enable='${on2}'` : '';
             if (!lut && !fc.length) continue;
             const chain = [lut, ...fc].filter(Boolean).join(',');
-            const i = j++, op = c.opacity ?? 1, cs = c.start - A;
-            const fadeIn = c.fadeIn > 0 && s <= c.start + c.fadeIn, fadeOut = c.fadeOut > 0 && e >= c.start + clipDur(c) - c.fadeOut;
-            if (op >= 0.999 && !fadeIn && !fadeOut) {
+            const i = j++, cs = c.start - A, op = opacityFilter(c, cs, s - A, e - A, fps);
+            if (!op) {
               g += `[${last}]${chain},format=yuv420p[o${i}];\n`;
             } else {
               let f = `[${last}]split[e${i}a][e${i}b];\n[e${i}b]${chain},format=rgba`;
-              if (op < 0.999) f += `,colorchannelmixer=aa=${n4(op)}`;
-              if (fadeIn) f += `,fade=t=in:st=${n4(cs)}:d=${n4(c.fadeIn)}:alpha=1`;
-              if (fadeOut) f += `,fade=t=out:st=${n4(cs + clipDur(c) - c.fadeOut)}:d=${n4(c.fadeOut)}:alpha=1`;
+              f += `,${op}`;
               g += `${f}[e${i}c];\n[e${i}a][e${i}c]overlay=enable='${on2}'[o${i}];\n`;
             }
             last = `o${i}`;
@@ -333,4 +366,4 @@ async function exportProject({ project, textImages, lutFiles = {}, plan = {}, ca
 const warned = new Set();
 const warnOnce = (w) => warned.add(w);
 
-module.exports = { exportProject, expr, fxChain, escPath, encoderArgs };
+module.exports = { exportProject, expr, opacityFilter, fxChain, escPath, encoderArgs };
