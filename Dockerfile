@@ -12,7 +12,7 @@ RUN npm ci --ignore-scripts \
   && rm -rf node_modules/ffprobe-static/bin/darwin node_modules/ffprobe-static/bin/win32
 
 # Python for speech recognition, with Node copied in beside it
-FROM python:3.12-slim-bookworm
+FROM python:3.15-slim-bookworm
 COPY --from=build /usr/local/bin/node /usr/local/bin/node
 WORKDIR /app
 COPY services/transcribe/requirements.txt services/transcribe/
