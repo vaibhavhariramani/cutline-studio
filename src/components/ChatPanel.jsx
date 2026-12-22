@@ -1,4 +1,4 @@
-// The assistant: describe the edit, Claude makes it with the editor's own tools.
+// The assistant: describe the edit and it is made with the editor's own tools.
 // The conversation is saved in the project, so it is still there after a restart.
 import { useEffect, useRef, useState } from 'react';
 import { editor, quiet } from '../store.js';
@@ -60,7 +60,7 @@ export default function ChatPanel({ settings, openSettings }) {
       <div className="chat-list" ref={list}>
         {!settings?.hasKey && (
           <div className="chat-empty">
-            <p><b>Add your Claude API key</b> to edit by describing what you want.</p>
+            <p><b>Add your Anthropic API key</b> to edit by describing what you want.</p>
             <button className="primary" onClick={openSettings}>Open settings</button>
             <p className="dim small">The key is stored encrypted on this computer and is only sent to Anthropic.</p>
           </div>

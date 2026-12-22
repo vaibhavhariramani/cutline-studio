@@ -45,7 +45,7 @@ Common options:
   --subs <list>          also write srt,vtt,ass,json next to the output
   --save-project <file>  save the editable project JSON (open it in the web editor or re-render later)
   -o, --output <file>
-  --json                 machine-readable output (for scripts and Claude Code)
+  --json                 machine-readable output (for scripts)
 `;
 
 function deepMerge<T>(a: T, b: unknown): T {

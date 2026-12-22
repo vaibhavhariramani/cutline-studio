@@ -1,4 +1,4 @@
-// Cutline Studio: the main process. Owns the window, files, ffmpeg, settings and the Claude key;
+// Cutline Studio: the main process. Owns the window, files, ffmpeg, settings and the API key;
 // the editor page asks for everything through the narrow API in preload.cjs.
 const path = require('node:path');
 const fs = require('node:fs');
@@ -124,7 +124,7 @@ function createWindow() {
     ] },
     { label: 'View', submenu: [{ role: 'reload' }, { role: 'toggleDevTools' }, { type: 'separator' }, { role: 'resetZoom' }, { role: 'zoomIn' }, { role: 'zoomOut' }, { role: 'togglefullscreen' }] },
     { label: 'Help', submenu: [
-      { label: 'Settings and Claude API key…', click: () => send('menu', 'settings') },
+      { label: 'Settings and Anthropic API key…', click: () => send('menu', 'settings') },
       { label: 'Keyboard shortcuts', click: () => send('menu', 'shortcuts') },
       { label: 'Project page', click: () => shell.openExternal('https://github.com/vaibhavhariramani/cutline-studio') },
     ] },

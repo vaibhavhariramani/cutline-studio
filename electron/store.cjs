@@ -1,5 +1,5 @@
 // App settings that live outside any project: window size, last project, recent projects,
-// Claude model choice and the API key. The key is encrypted with the operating system's
+// model choice and the API key. The key is encrypted with the operating system's
 // credential protection (Electron safeStorage, DPAPI on Windows) and never written in plain text.
 const path = require('node:path');
 const fs = require('node:fs');

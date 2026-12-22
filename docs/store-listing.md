@@ -3,7 +3,7 @@
 **Product name:** Cutline Studio
 
 **Short description** (first lines shown in search):
-Edit videos on a timeline, or describe the edit and let Claude make it.
+Edit videos on a timeline, or describe the edit and let the assistant make it.
 
 **Description:**
 
@@ -24,7 +24,7 @@ undo.
   your computer.
 • Opens projects made with the talking-head-editor pipeline and Hyperframes renders.
 
-The AI assistant uses Anthropic's Claude through your own Anthropic API key (not included;
+The AI assistant works through your own Anthropic API key (not included;
 usage is billed to your Anthropic account). Everything else works without a key and without an
 internet connection.
 
@@ -32,14 +32,14 @@ internet connection.
 
 **Features** (up to 20, one per line):
 Multi-track timeline editing
-Claude AI assistant that edits for you
+AI assistant that edits for you
 Keyframe animation
 Text titles and captions
 MP4 export up to 4K
 Autosave and resume
 Find AI-assisted projects on your PC
 
-**Search terms** (up to 7): video editor, timeline, captions, AI video, Claude, keyframes, YouTube
+**Search terms** (up to 7): video editor, timeline, captions, AI video, keyframes, YouTube
 
 **Category:** Photo & video
 

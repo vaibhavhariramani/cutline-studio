@@ -228,7 +228,7 @@ export function SettingsModal({ settings, onChange, close }) {
         <h3>Settings</h3>
         <h4>Appearance</h4>
         <div className="row-btns" role="group" aria-label="Appearance">{[['system', 'Same as the computer'], ['light', 'Light'], ['dark', 'Dark']].map(([k, n]) => <button key={k} className={look === k ? 'on' : ''} aria-pressed={look === k} onClick={() => { setTheme(k); setLook(k); }}>{n}</button>)}</div>
-        <h4>Claude API key</h4>
+        <h4>Anthropic API key</h4>
         <p className="small dim">Create one at console.anthropic.com → API keys. It is encrypted with Windows' own data protection and stored only on this computer. Using the assistant is billed to your Anthropic account.</p>
         <div className="row-btns">
           <input type="password" placeholder={settings?.hasKey ? '•••••••• (a key is saved)' : 'sk-ant-…'} value={key} onChange={(e) => setKey(e.target.value)} onKeyDown={(e) => e.stopPropagation()} style={{ flex: 1 }} />

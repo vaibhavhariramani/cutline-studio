@@ -1,4 +1,4 @@
-// The editing assistant: a Claude conversation with tools that read and change the timeline.
+// The editing assistant: a conversation with tools that read and change the timeline.
 // The loop runs here in the main process (the API key never reaches the page); each tool call is
 // carried out by the editor window, so every change lands as one undoable step.
 const SDK = require('@anthropic-ai/sdk');
@@ -130,7 +130,7 @@ class Agent {
   // history: the stored API messages; emit: progress to the editor; callTool: runs a tool in the editor
   async send({ history, text, emit, callTool }) {
     const key = this.getKey();
-    if (!key) throw new Error('Add your Claude API key in Settings first.');
+    if (!key) throw new Error('Add your Anthropic API key in Settings first.');
     const { model, effort } = this.getSettings();
     const client = new Anthropic({ apiKey: key });
     const messages = [...(history || []), { role: 'user', content: text }];
@@ -162,7 +162,7 @@ class Agent {
         }
         if (message.stop_reason === 'refusal') {
           messages.push({ role: 'assistant', content: message.content });
-          emit({ type: 'error', text: 'Claude declined this request.' });
+          emit({ type: 'error', text: 'The assistant declined this request.' });
           break;
         }
         if (message.stop_reason === 'pause_turn') { messages.push({ role: 'assistant', content: message.content }); continue; }

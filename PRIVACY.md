@@ -7,7 +7,7 @@ distributed through GitHub and the Microsoft Store. Last updated: 22 December 20
 
 - Your projects, media, preview copies, exports and settings. The app has no account, no
   server and no analytics, and it does not collect telemetry.
-- Your Claude API key, if you add one. It is encrypted with Windows' data protection for your
+- Your Anthropic API key, if you add one. It is encrypted with Windows' data protection for your
   user account and stored in the app's settings file. It is never sent anywhere except to
   Anthropic's API, as described below.
 - The "Projects on this computer" scan. It runs only when you start it, only reads folder and
