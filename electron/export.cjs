@@ -61,10 +61,12 @@ let ops = 0;
 function opacityFilter(c, off, t0, t1, fps) {
   const first = n4(opacityAt(c, t0 - off)), cmds = [];
   let last = first;
-  const name = `colorchannelmixer@op${ops++}`;
+  // ffmpeg 6.0 (the macOS build) knows a filter written as filter@id by its id alone, other versions by the
+  // whole name. A command for a name that isn't there is ignored, so each one is sent to both.
+  const id = `op${ops++}`, name = `colorchannelmixer@${id}`;
   for (let f = 1; f <= Math.ceil((t1 - t0) * fps); f++) {
     const t = t0 + f / fps, v = n4(opacityAt(c, t - off));
-    if (v !== last) { cmds.push(`${n4(t - 0.5 / fps)} ${name} aa ${v}`); last = v; }
+    if (v !== last) { cmds.push(`${n4(t - 0.5 / fps)} ${name} aa ${v},${id} aa ${v}`); last = v; }
   }
   if (!cmds.length) return Number(first) > 0.999 ? '' : `colorchannelmixer=aa=${first}`;
   return `sendcmd=c='${cmds.join(';')}',${name}=aa=${first}`;
