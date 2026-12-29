@@ -1,5 +1,6 @@
 // CapCut drafts opened as Cutline projects.
 import { afterEach, describe, expect, it } from 'vitest';
+import { execFileSync } from 'node:child_process';
 import { createRequire } from 'node:module';
 import fs from 'node:fs';
 import os from 'node:os';
@@ -8,12 +9,24 @@ import path from 'node:path';
 const require = createRequire(import.meta.url);
 const { convertDraft, importDrafts, listDrafts } = require('../import-capcut.cjs');
 const { buildDraft } = require('../handoff/capcut.cjs');
+const { probe, ffmpeg } = require('../tools.cjs');
 
 const S = 1e6;
 const seg = (id: string, start: number, dur: number, more: any = {}) => ({ material_id: id, extra_material_refs: [], target_timerange: { start: start * S, duration: dur * S }, source_timerange: { start: 0, duration: dur * S }, speed: 1, volume: 1, visible: true, clip: { scale: { x: 1, y: 1 }, rotation: 0, transform: { x: 0, y: 0 }, flip: {}, alpha: 1 }, common_keyframes: [], ...more });
 const vid = (id: string, more: any = {}) => ({ id, type: 'video', path: `/m/${id}.mp4`, duration: 60 * S, width: 1920, height: 1080, has_audio: true, material_name: id, ...more });
 const draft = (tracks: any[], materials: any, size = [1080, 1920]) => ({ id: 'D', fps: 30, canvas_config: { width: size[0], height: size[1] }, tracks, materials });
 const clipsOf = (r: any, kind: string) => r.project.clips.filter((c: any) => c.kind === kind);
+
+describe('a clip recorded upright on a phone', () => {
+  it('has the size it is shown at', () => {
+    const d = fs.mkdtempSync(path.join(os.tmpdir(), 'rot-')), a = path.join(d, 'a.mp4'), b = path.join(d, 'b.mp4');
+    execFileSync(ffmpeg, ['-v', 'error', '-f', 'lavfi', '-i', 'color=s=64x36:r=10:d=0.5', a]);
+    execFileSync(ffmpeg, ['-v', 'error', '-display_rotation', '90', '-i', a, '-c', 'copy', b]);
+    expect(probe(a)).toMatchObject({ width: 64, height: 36 });
+    expect(probe(b)).toMatchObject({ width: 36, height: 64 });
+    fs.rmSync(d, { recursive: true, force: true });
+  });
+});
 
 describe('a CapCut draft as a project', () => {
   it('brings back what "Send to CapCut" wrote', () => {
@@ -79,17 +92,37 @@ describe('importing again', () => {
     fs.mkdirSync(path.dirname(file), { recursive: true });
     const write = (n: number, at: number) => { fs.writeFileSync(file, JSON.stringify(draft([{ type: 'video', segments: Array.from({ length: n }, (_, i) => seg('a', i, 1)) }], { videos: [vid('a')] }))); fs.utimesSync(file, at, at); };
     write(1, 1000);
-    expect(await importDrafts({ root, out })).toMatchObject({ imported: 1 });
+    expect(await importDrafts({ root, out, places: [] })).toMatchObject({ imported: 1 });
     const made = listDrafts({ root, out })[0].timelines[0].file;
     const clips = () => JSON.parse(fs.readFileSync(made, 'utf8')).clips.length;
-    expect(await importDrafts({ root, out })).toMatchObject({ imported: 0, unchanged: 1 });
+    expect(await importDrafts({ root, out, places: [] })).toMatchObject({ imported: 0, unchanged: 1 });
     write(2, 2000);
     expect(listDrafts({ root, out })[0].timelines[0].state).toBe('changed');
-    expect(await importDrafts({ root, out })).toMatchObject({ updated: 1 });
+    expect(await importDrafts({ root, out, places: [] })).toMatchObject({ updated: 1 });
     expect(clips()).toBe(2);
     write(3, 3000);
-    fs.utimesSync(made, Date.now() / 1000 + 60, Date.now() / 1000 + 60); // saved in Cutline since
-    expect(await importDrafts({ root, out })).toMatchObject({ updated: 0, kept: ['trip'] });
-    expect(clips()).toBe(2);
+    const later = Date.now() / 1000 + 60, saved = JSON.parse(fs.readFileSync(made, 'utf8'));
+    fs.writeFileSync(made, JSON.stringify({ ...saved, view: { pxPerSec: 9 } })); fs.utimesSync(made, later, later); // only opened in Cutline
+    expect(await importDrafts({ root, out, places: [] })).toMatchObject({ updated: 1, kept: [] });
+    expect(clips()).toBe(3);
+    write(2, 4000);
+    fs.writeFileSync(made, JSON.stringify({ ...saved, clips: saved.clips.slice(0, 1) })); fs.utimesSync(made, later, later); // edited in Cutline
+    expect(await importDrafts({ root, out, places: [] })).toMatchObject({ updated: 0, kept: ['trip'] });
+    expect(clips()).toBe(1);
+  });
+  it('finds footage that was sorted into other folders, but only the same recording', async () => {
+    dir = fs.mkdtempSync(path.join(os.tmpdir(), 'cc-'));
+    const root = path.join(dir, 'drafts'), out = path.join(dir, 'out'), file = path.join(root, 'trip', 'draft_content.json');
+    fs.mkdirSync(path.dirname(file), { recursive: true });
+    const make = (where: string, seconds: number) => { const f = path.join(dir, 'media', where, 'IMG_1.mp4'); fs.mkdirSync(path.dirname(f), { recursive: true }); execFileSync(ffmpeg, ['-v', 'error', '-f', 'lavfi', '-i', `color=s=64x36:r=10:d=${seconds}`, f]); return f; };
+    make('2023/rome/phone', 3); // same names, another recording
+    const right = make('2024/paris/phone', 2);
+    fs.writeFileSync(file, JSON.stringify(draft([{ type: 'video', segments: [seg('a', 0, 1)] }], { videos: [{ ...vid('a'), path: 'Q:/old/rome/phone/IMG_1.mp4', duration: 2e6 }] })));
+    expect(await importDrafts({ root, out, places: [path.join(dir, 'media/2023')] })).toMatchObject({ imported: 1, relinked: 0 });
+    expect(listDrafts({ root, out })[0].timelines[0].missing).toBe(1);
+    expect(await importDrafts({ root, out, places: [path.join(dir, 'media/2024')] })).toMatchObject({ unchanged: 1, relinked: 1 });
+    const t = listDrafts({ root, out })[0].timelines[0];
+    expect(t.missing).toBe(0);
+    expect(JSON.parse(fs.readFileSync(t.file, 'utf8')).media[0].path).toBe(right);
   });
 });

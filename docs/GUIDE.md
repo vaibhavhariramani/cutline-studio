@@ -67,8 +67,8 @@ tested and what is known not to work.
 - **Does not:** masks, stickers, text templates and animations, HSL and LUT colour, and curved speed ramps
   (they play at their average speed). *Differences* on each project lists what was left out there.
 - **Fonts:** CapCut's own fonts are replaced by the closest one unless they are installed on the computer.
-- **Missing footage:** a file that moved is looked for by its folder and name. If it is not found, the clip keeps its
-  place and shows as missing.
+- **Missing footage:** a file that moved is looked for on all drives by its name, folder and length. If it is not found,
+  the clip keeps its place and shows as missing; *Look for missing files* tries again.
 - **Again later:** importing again updates projects that changed in CapCut. A project you have edited in Cutline is left alone.
 
 From a terminal: `node scripts/import-capcut.cjs <output folder> [draft name…]`.

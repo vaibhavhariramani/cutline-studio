@@ -10,8 +10,10 @@ and versions follow [Semantic Versioning](https://semver.org/).
 - **Bring your CapCut projects in.** The Home page has a new *CapCut projects* tab that lists the drafts CapCut keeps on this computer and turns each timeline into a Cutline project: clips, cuts, speeds, positions, zooms, text, captions, sound and the transitions Cutline has. CapCut's own files are only read.
 - Importing again brings in what changed in CapCut and leaves alone any project you have edited in Cutline since.
 - Compound clips are opened up into their parts, and footage that moved to another drive is looked for by its folder and name.
+- Footage that was sorted into other folders is found by its name, folder and length, and importing again looks for what was missing.
 - Each project lists what could not come across, such as masks, stickers and text templates.
 - `node scripts/import-capcut.cjs <folder>` does the same from a terminal.
+- Clips recorded upright on a phone or drone are framed upright. They were taken as lying down, which left black strips or squeezed the picture.
 - Text uses its own font as soon as that has loaded. The first frames, and sometimes an export could show a stand-in font.
 - Text can carry its own line spacing (`lineHeight`), which is kept when a project is sent to CapCut.
 

@@ -5,6 +5,9 @@
 // on video and sound are positions in the source file, on photos and text they count from the clip's start.
 const path = require('node:path');
 const fs = require('node:fs');
+const os = require('node:os');
+const crypto = require('node:crypto');
+const { probeAsync } = require('./tools.cjs');
 
 const TEXT_PX = 6.2; // CapCut text size 1, in pixels on a canvas whose short side is 1080 (see handoff/capcut.cjs)
 const r4 = (x) => Math.round(x * 1e4) / 1e4;
@@ -353,6 +356,45 @@ function fileFinder(draftDir) {
   };
 }
 
+// Footage that was sorted into other folders: every file with a wanted name is looked up on the drives (and in the
+// usual folders of the home folder), then the one from the most alike place is taken.
+const SKIP = /^([$.].*|windows.*|program.*|recovery|system volume.*|perflogs|appdata|node_modules|.*\.cutline-cache)$/i;
+const names = (p) => String(p).toLowerCase().split(/[\\/]+/).filter(Boolean);
+const subdirs = (d) => { try { return fs.readdirSync(d, { withFileTypes: true }).filter((e) => e.isDirectory() && !SKIP.test(e.name)).map((e) => path.join(d, e.name)); } catch { return []; } };
+function mediaPlaces() {
+  const home = os.homedir(), own = ['Videos', 'Movies', 'Pictures', 'Music', 'Documents', 'Downloads', 'Desktop'].map((n) => path.join(home, n));
+  if (process.platform !== 'win32') return own;
+  return [...own, ...'CDEFGHIJKLMNOPQRSTUVWXYZAB'.split('').map((c) => `${c}:\\`).filter((d) => fs.existsSync(d)).flatMap(subdirs).filter((d) => !/^[a-z]:\\users$/i.test(d))];
+}
+async function findByName(wanted, places, signal) {
+  const found = new Map(), queue = places.map((d) => [d, 0]);
+  const walk = async () => {
+    for (let q; !signal?.aborted && (q = queue.pop());) {
+      let list = [];
+      try { list = await fs.promises.readdir(q[0], { withFileTypes: true }); } catch { /* not ours to read */ }
+      for (const e of list) {
+        const n = e.name.toLowerCase(), f = path.join(q[0], e.name);
+        if (e.isDirectory()) { if (q[1] < 14 && !SKIP.test(e.name)) queue.push([f, q[1] + 1]); } else if (wanted.has(n)) found.set(n, [...(found.get(n) || []), f]);
+      }
+    }
+  };
+  for (; queue.length && !signal?.aborted;) await Promise.all(Array.from({ length: 16 }, walk));
+  return found;
+}
+/** The moved copy of `file` among files of the same name, or null when that is a guess. `check(f)` says if f is as long as the clip the draft used. */
+async function bestMatch(file, list, check) {
+  const want = names(file), folder = want[want.length - 2], dirs = new Set(want.slice(0, -1).filter((n) => !/^[a-z]:$/.test(n)));
+  const scored = [...new Set(list)].map((f) => { const n = names(f); return { f, same: n[n.length - 2] === folder, score: new Set(n.slice(0, -1).filter((x) => dirs.has(x))).size }; }).filter((x) => x.same).sort((a, b) => b.score - a.score);
+  const good = [];
+  for (const [i, x] of scored.entries()) {
+    if (good.length && x.score < scored[i - 1].score) break;
+    if (await check(x.f)) good.push(x.f);
+  }
+  if (good.length < 2) return good[0] || null;
+  // several copies of one file are as good as each other; different files are not
+  return new Set(good.map((f) => fs.statSync(f).size)).size === 1 ? good[0] : null;
+}
+
 const mtime = (f) => { try { return fs.statSync(f).mtimeMs; } catch { return 0; } };
 function timelinesOf(dir) {
   const main = path.join(dir, 'draft_content.json');
@@ -370,8 +412,12 @@ function timelinesOf(dir) {
 
 const manifestFile = (out) => path.join(out, 'capcut-import.json');
 const readManifest = (out) => { try { return readJson(manifestFile(out)); } catch { return {}; } };
-// an imported project saved again since the import holds the person's own work: it is never written over
-const editedSince = (e) => mtime(e.file) > e.at + 2000;
+// opening a project saves it too (previews, zoom), so what counts as the person's own work is a change to its timeline
+const editMark = (j) => crypto.createHash('sha1').update(JSON.stringify([j.tracks, j.clips])).digest('hex');
+function editedSince(e) {
+  if (mtime(e.file) <= e.at + 2000) return false;
+  try { return !e.mark || editMark(readJson(e.file)) !== e.mark; } catch { return true; }
+}
 
 /** The drafts on this computer and how each stands against what was imported before. */
 function listDrafts({ root = defaultRoot(), out }) {
@@ -388,10 +434,10 @@ function listDrafts({ root = defaultRoot(), out }) {
 }
 
 /** Imports drafts (all of them without `names`). Unchanged ones are skipped, ones edited here since are left alone. */
-async function importDrafts({ root = defaultRoot(), out, names, onProgress, signal }) {
-  const man = readManifest(out), want = names && new Set(names);
+async function importDrafts({ root = defaultRoot(), out, names: only, places, onProgress, signal }) {
+  const man = readManifest(out), want = only && new Set(only);
   const drafts = listDrafts({ root, out }).filter((d) => !want || want.has(d.name));
-  const result = { imported: 0, updated: 0, unchanged: 0, kept: [], empty: 0, failed: [], files: [] };
+  const result = { imported: 0, updated: 0, unchanged: 0, kept: [], empty: 0, failed: [], files: [], relinked: 0 };
   const find = fileFinder(root);
   fs.mkdirSync(out, { recursive: true });
   let done = 0;
@@ -415,15 +461,52 @@ async function importDrafts({ root = defaultRoot(), out, names, onProgress, sign
         for (let i = 2; !there && fs.existsSync(file); i++) file = path.join(dir, `${safeName(name).slice(0, 110)} (${i}).cutline`);
         fs.writeFileSync(file + '.tmp', JSON.stringify(project));
         fs.renameSync(file + '.tmp', file);
-        man[key] = { file, source: t.modified, at: Date.now(), notes, missing, media: project.media.length };
+        man[key] = { file, source: t.modified, at: Date.now(), mark: editMark(project), notes, missing, media: project.media.length };
         result[there ? 'updated' : 'imported']++;
         result.files.push(file);
       } catch (e) { result.failed.push({ name, error: String(e.message || e) }); }
     }
     fs.writeFileSync(manifestFile(out), JSON.stringify(man, null, 1));
   }
+  if (!signal?.aborted) result.relinked = await relink();
   onProgress?.({ done, total: drafts.length, finished: true });
   return { ...result, cancelled: Boolean(signal?.aborted) };
+
+  // projects with missing files, imported now or earlier, get another look for them
+  async function relink() {
+    const todo = [], wanted = new Set();
+    for (const d of drafts) for (const t of d.timelines) {
+      const e = man[`${d.name}|${t.id}`];
+      if (!e?.missing || !fs.existsSync(e.file) || editedSince(e)) continue;
+      const project = readJson(e.file), lost = project.media.filter((m) => !fs.existsSync(m.path));
+      todo.push({ e, project, lost });
+      for (const m of lost) wanted.add(names(m.path).pop());
+    }
+    if (!wanted.size) return 0;
+    onProgress?.({ done, total: drafts.length, name: `Looking for ${wanted.size} missing files` });
+    const found = await findByName(wanted, places || mediaPlaces(), signal), known = new Map(), length = new Map();
+    const lengthOf = async (f) => { if (!length.has(f)) length.set(f, await probeAsync(f).then((x) => x.duration, () => null)); return length.get(f); };
+    for (const { e, project, lost } of todo) {
+      if (signal?.aborted) break;
+      let hits = 0;
+      for (const m of lost) {
+        if (!known.has(m.path)) known.set(m.path, await bestMatch(m.path, found.get(names(m.path).pop()) || [], async (f) => {
+          if (m.kind === 'image') return true;
+          const n = await lengthOf(f);
+          return n !== null && Math.abs(n - m.duration) < 0.25;
+        }));
+        const f = known.get(m.path);
+        if (f) { m.path = f; delete m.relPath; m.proxy = null; m.unprobed = true; hits++; }
+      }
+      if (!hits) continue;
+      fs.writeFileSync(e.file + '.tmp', JSON.stringify(project));
+      fs.renameSync(e.file + '.tmp', e.file);
+      Object.assign(e, { at: Date.now(), mark: editMark(project), missing: lost.length - hits });
+
+    }
+    fs.writeFileSync(manifestFile(out), JSON.stringify(man, null, 1));
+    return new Set([...known].filter(([, f]) => f).map(([p]) => p)).size;
+  }
 }
 
-module.exports = { convertDraft, listDrafts, importDrafts, timelinesOf, fileFinder, defaultRoot };
+module.exports = { bestMatch, convertDraft, listDrafts, importDrafts, timelinesOf, fileFinder, defaultRoot };

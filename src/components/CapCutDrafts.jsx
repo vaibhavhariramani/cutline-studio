@@ -14,6 +14,7 @@ export default function CapCutDrafts({ when }) {
   useEffect(() => api.on('capcut:progress', (p) => setProgress(p.finished ? null : p)), []);
   const drafts = useMemo(() => (data?.drafts || []).filter((d) => !filter || [d.name, ...d.timelines.map((t) => t.name)].join(' ').toLowerCase().includes(filter.toLowerCase())), [data, filter]);
   const waiting = (data?.drafts || []).flatMap((d) => d.timelines).filter((t) => t.state === 'new' || t.state === 'changed').length;
+  const lost = (data?.drafts || []).flatMap((d) => d.timelines).some((t) => t.missing);
 
   async function run(names) {
     setResult(null);
@@ -30,14 +31,14 @@ export default function CapCutDrafts({ when }) {
         <>
           <p className="dim small">Each timeline becomes a Cutline project that uses your original footage. CapCut&apos;s own projects are only read, never changed. Importing again brings in what changed in CapCut, and leaves alone any project you have since edited here.</p>
           <div className="row-btns">
-            {progress ? <button onClick={() => api.capcut.cancel()}>Stop</button> : <button className="primary" disabled={!waiting} onClick={() => run()}>{waiting ? `Import ${plural(waiting, 'timeline')}` : 'Everything is imported'}</button>}
+            {progress ? <button onClick={() => api.capcut.cancel()}>Stop</button> : <button className="primary" disabled={!waiting && !lost} onClick={() => run()}>{waiting ? `Import ${plural(waiting, 'timeline')}` : lost ? 'Look for missing files' : 'Everything is imported'}</button>}
             {progress ? <span className="small dim">{progress.done} of {progress.total} · {progress.name}</span> : <button onClick={() => api.shell.open(data.out)} disabled={waiting && !data.drafts.some((d) => d.timelines.some((t) => t.file))}>Open folder</button>}
             <span className="grow" />
             <input placeholder="Filter" aria-label="Filter CapCut projects" value={filter} onChange={(e) => setFilter(e.target.value)} />
           </div>
           {result && (
             <div className="small" role="status">
-              {plural(result.imported, 'project')} imported{result.updated ? `, ${result.updated} updated` : ''}{result.kept.length ? `. Left alone because you edited them here: ${result.kept.join(', ')}` : ''}{result.failed.length ? `. Could not read: ${result.failed.map((f) => f.name).join(', ')}` : ''}.
+              {plural(result.imported, 'project')} imported{result.updated ? `, ${result.updated} updated` : ''}{result.relinked ? `, ${plural(result.relinked, 'missing file')} found in another folder` : ''}{result.kept.length ? `. Left alone because you edited them here: ${result.kept.join(', ')}` : ''}{result.failed.length ? `. Could not read: ${result.failed.map((f) => f.name).join(', ')}` : ''}.
             </div>
           )}
           <div className="rows">

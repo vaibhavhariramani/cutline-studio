@@ -7,7 +7,7 @@ const unpacked = (p) => p.replace(/app\.asar([\\/])/, 'app.asar.unpacked$1');
 const ffmpeg = unpacked(require('ffmpeg-static'));
 const ffprobe = unpacked(require('ffprobe-static').path);
 
-const PROBE = ['-v', 'error', '-show_entries', 'stream=index,codec_type,codec_name,width,height,r_frame_rate,pix_fmt:stream_tags=alpha_mode:format=duration', '-of', 'json'];
+const PROBE = ['-v', 'error', '-show_entries', 'stream=index,codec_type,codec_name,width,height,r_frame_rate,pix_fmt:stream_tags=alpha_mode,rotate:format=duration', '-of', 'json'];
 function probe(file) {
   const r = spawnSync(ffprobe, [...PROBE, file], { encoding: 'utf8', windowsHide: true });
   if (r.status !== 0) throw new Error(`Cannot read ${path.basename(file)}: ${(r.stderr || '').trim().split('\n').pop()}`);
@@ -19,10 +19,12 @@ function facts(file, j) {
   const ext = path.extname(file).toLowerCase();
   const image = ['.png', '.jpg', '.jpeg', '.webp', '.bmp', '.gif'].includes(ext);
   const fpsOf = (s) => { const [n, d] = String(s || '0/1').split('/').map(Number); return d ? n / d : 0; };
+  // phones and drones store an upright clip lying down, with a note to turn it; ffmpeg and the preview turn it, so its size is the turned one
+  const side = Math.abs(Math.round(Number(v?.tags?.rotate || 0) / 90)) % 2 === 1;
   return {
     kind: image ? 'image' : v ? 'video' : 'audio',
     duration: image ? 5 : Number(j.format?.duration || 0),
-    width: v?.width || 0, height: v?.height || 0, fps: v ? fpsOf(v.r_frame_rate) : 0,
+    width: (side ? v?.height : v?.width) || 0, height: (side ? v?.width : v?.height) || 0, fps: v ? fpsOf(v.r_frame_rate) : 0,
     hasAudio: Boolean(a), codec: v?.codec_name || a?.codec_name,
     alpha: Boolean(v && (/(yuva|rgba|argb|bgra|ya8|gbrap)/.test(v.pix_fmt || '') || v.tags?.alpha_mode === '1' || (v.codec_name === 'prores' && /4444/.test(v.pix_fmt || '')) || v.codec_name === 'png' && ext !== '.jpg')),
     pixFmt: v?.pix_fmt,
