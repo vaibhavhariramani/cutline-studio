@@ -14,13 +14,28 @@ function probe(file) {
   return facts(file, JSON.parse(r.stdout));
 }
 const probeAsync = (file) => new Promise((resolve, reject) => execFile(ffprobe, [...PROBE, file], { encoding: 'utf8', windowsHide: true, timeout: 60000 }, (e, out) => { try { if (e) throw e; resolve(facts(file, JSON.parse(out))); } catch (x) { reject(x); } }));
+// the way up a JPEG photo was taken (EXIF tag 274; 5 to 8 mean it lies on its side)
+function photoTurn(file) {
+  let fd;
+  try {
+    fd = fs.openSync(file, 'r');
+    const b = Buffer.alloc(262144), n = fs.readSync(fd, b, 0, b.length, 0);
+    if (b.readUInt16BE(0) !== 0xffd8) return 1;
+    for (let o = 2; o + 10 < n && b[o] === 0xff && b[o + 1] !== 0xda; o += 2 + b.readUInt16BE(o + 2)) {
+      if (b[o + 1] !== 0xe1 || b.toString('latin1', o + 4, o + 8) !== 'Exif') continue;
+      const t = o + 10, le = b[t] === 0x49, u16 = (at) => (le ? b.readUInt16LE(at) : b.readUInt16BE(at)), dir = t + (le ? b.readUInt32LE(t + 4) : b.readUInt32BE(t + 4));
+      for (let i = 0; i < u16(dir); i++) if (u16(dir + 2 + i * 12) === 274) return u16(dir + 10 + i * 12);
+    }
+  } catch { /* no note, or a damaged one: as it is stored */ } finally { if (fd !== undefined) fs.closeSync(fd); }
+  return 1;
+}
 function facts(file, j) {
   const v = j.streams.find((s) => s.codec_type === 'video'), a = j.streams.find((s) => s.codec_type === 'audio');
   const ext = path.extname(file).toLowerCase();
   const image = ['.png', '.jpg', '.jpeg', '.webp', '.bmp', '.gif'].includes(ext);
   const fpsOf = (s) => { const [n, d] = String(s || '0/1').split('/').map(Number); return d ? n / d : 0; };
   // phones and drones store an upright clip lying down, with a note to turn it; ffmpeg and the preview turn it, so its size is the turned one
-  const side = Math.abs(Math.round(Number(v?.tags?.rotate || 0) / 90)) % 2 === 1;
+  const side = Math.abs(Math.round(Number(v?.tags?.rotate || 0) / 90)) % 2 === 1 || (['.jpg', '.jpeg'].includes(ext) && photoTurn(file) >= 5);
   return {
     kind: image ? 'image' : v ? 'video' : 'audio',
     duration: image ? 5 : Number(j.format?.duration || 0),

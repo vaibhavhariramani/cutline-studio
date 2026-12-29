@@ -448,7 +448,7 @@ async function importDrafts({ root = defaultRoot(), out, names: only, places, on
     for (const t of timelinesOf(d.dir)) {
       const key = `${d.name}|${t.id}`, old = man[key], there = old?.file && fs.existsSync(old.file);
       const name = t.name && t.name !== d.name ? `${d.name} - ${t.name}` : d.name;
-      if (old && t.modified <= old.source && (there || old.empty)) { if (old.empty) result.empty++; else { result.unchanged++; result.files.push(old.file); } continue; }
+      if (old && t.modified <= old.source && (there || old.empty)) { if (old.empty) result.empty++; else { if (!old.mark && !editedSince(old)) old.mark = editMark(readJson(old.file)); result.unchanged++; result.files.push(old.file); } continue; }
       if (there && editedSince(old)) { result.kept.push(name); result.files.push(old.file); continue; }
       try {
         const { project, notes } = convertDraft(readJson(t.file), { name, resolve: (p) => find(p, d.dir) });
@@ -491,7 +491,10 @@ async function importDrafts({ root = defaultRoot(), out, names: only, places, on
       let hits = 0;
       for (const m of lost) {
         if (!known.has(m.path)) known.set(m.path, await bestMatch(m.path, found.get(names(m.path).pop()) || [], async (f) => {
-          if (m.kind === 'image') return true;
+          if (m.kind === 'image') { // a photo has no length: its shape has to be the same, upright or on its side
+            const p = await probeAsync(f).catch(() => null), shape = (x) => Math.max(x.width, x.height) / Math.min(x.width, x.height);
+            return Boolean(p) && (!m.width || !m.height || Math.abs(shape(p) - shape(m)) < 0.02);
+          }
           const n = await lengthOf(f);
           return n !== null && Math.abs(n - m.duration) < 0.25;
         }));

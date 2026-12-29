@@ -13,7 +13,7 @@ and versions follow [Semantic Versioning](https://semver.org/).
 - Footage that was sorted into other folders is found by its name, folder and length, and importing again looks for what was missing.
 - Each project lists what could not come across, such as masks, stickers and text templates.
 - `node scripts/import-capcut.cjs <folder>` does the same from a terminal.
-- Clips recorded upright on a phone or drone are framed upright. They were taken as lying down, which left black strips or squeezed the picture.
+- Clips and photos taken upright on a phone or drone are framed upright. They were taken as lying down, which left black strips or squeezed the picture.
 - Text uses its own font as soon as that has loaded. The first frames, and sometimes an export could show a stand-in font.
 - Text can carry its own line spacing (`lineHeight`), which is kept when a project is sent to CapCut.
 

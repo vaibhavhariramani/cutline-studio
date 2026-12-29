@@ -24,6 +24,13 @@ describe('a clip recorded upright on a phone', () => {
     execFileSync(ffmpeg, ['-v', 'error', '-display_rotation', '90', '-i', a, '-c', 'copy', b]);
     expect(probe(a)).toMatchObject({ width: 64, height: 36 });
     expect(probe(b)).toMatchObject({ width: 36, height: 64 });
+    // a photo: the same, with the turn in its EXIF part
+    const c = path.join(d, 'c.jpg'), t = path.join(d, 't.jpg');
+    execFileSync(ffmpeg, ['-v', 'error', '-i', a, '-frames:v', '1', c]);
+    const j = fs.readFileSync(c), exif = Buffer.from('ffe10022457869660000' + '4d4d002a00000008' + '0001' + '0112000300000001' + '00060000' + '00000000', 'hex');
+    fs.writeFileSync(t, Buffer.concat([j.subarray(0, 2), exif, j.subarray(2)]));
+    expect(probe(c)).toMatchObject({ kind: 'image', width: 64, height: 36 });
+    expect(probe(t)).toMatchObject({ kind: 'image', width: 36, height: 64 });
     fs.rmSync(d, { recursive: true, force: true });
   });
 });
@@ -100,6 +107,9 @@ describe('importing again', () => {
     expect(listDrafts({ root, out })[0].timelines[0].state).toBe('changed');
     expect(await importDrafts({ root, out, places: [] })).toMatchObject({ updated: 1 });
     expect(clips()).toBe(2);
+    const man = path.join(out, 'capcut-import.json'), old = JSON.parse(fs.readFileSync(man, 'utf8'));
+    delete old['trip|main'].mark; fs.writeFileSync(man, JSON.stringify(old)); // imported before marks were kept
+    await importDrafts({ root, out, places: [] });
     write(3, 3000);
     const later = Date.now() / 1000 + 60, saved = JSON.parse(fs.readFileSync(made, 'utf8'));
     fs.writeFileSync(made, JSON.stringify({ ...saved, view: { pxPerSec: 9 } })); fs.utimesSync(made, later, later); // only opened in Cutline
