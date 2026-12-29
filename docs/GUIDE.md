@@ -56,6 +56,19 @@ tested and what is known not to work.
   picture-in-picture and backgrounds as their own layers, zooms as keyframes, captions as text
   clips, sound effects as audio clips.
 
+## Green screen
+
+Select a video or picture clip and add *Effects › Green screen*. *Pick from picture* takes the exact colour of the
+background. *Amount* sets how far from that colour still goes, *Soft edge* smooths the outline, and *Remove colour cast*
+takes the green shine off hair and skin. It works for any plain colour; black, white and grey go by brightness. What is on
+the tracks below shows through. It is kept when a project is sent to CapCut; Resolve needs its own keyer.
+
+## Play from the Home page
+
+The play button on a project's picture plays it right there, with pause, sound, a seek bar and full screen. The first time,
+Cutline makes a small video of the project in its cache folder (the ring shows how far it is; click it to stop). The project
+is only read, never saved. Clips whose files are missing are left out, and the picture says so.
+
 ## Import from CapCut
 
 *Home › CapCut projects* (or *File › Import CapCut projects…*) lists the drafts in CapCut's own folder,
@@ -63,7 +76,7 @@ tested and what is known not to work.
 `Documents\Cutline\CapCut`, one folder per draft, and use your original footage, so nothing is copied.
 
 - **Comes across:** cuts, speed, volume and fades, position, size, turn and opacity with their keyframes, text and captions
-  with colour and outline, compound clips (opened up into their parts), and the transitions Cutline also has.
+  with colour and outline, green screen, compound clips (opened up into their parts), and the transitions Cutline also has.
 - **Does not:** masks, stickers, text templates and animations, HSL and LUT colour, and curved speed ramps
   (they play at their average speed). *Differences* on each project lists what was left out there.
 - **Fonts:** CapCut's own fonts are replaced by the closest one unless they are installed on the computer.

@@ -108,6 +108,7 @@ const extras = {
   vocal: () => ({ id: uid(), type: 'vocal_separation', choice: 0, removed_sounds: [], time_range: null, production_path: '', final_algorithm: '', enter_from: '' }),
   beats: () => ({ id: uid(), type: 'beats', enable_ai_beats: false, gear: 404, gear_count: 0, mode: 404, user_beats: [], user_delete_ai_beats: null, ai_beats: { melody_url: '', melody_path: '', beats_url: '', beats_path: '', melody_percents: [0], beat_speed_infos: [] } }),
   fade: (i, o) => ({ id: uid(), type: 'audio_fade', fade_type: 0, fade_in_duration: us(i), fade_out_duration: us(o) }),
+  chroma: (p, res) => ({ id: uid(), type: 'chroma', color: `${p.color || '#00ff00'}ff`, intensity_value: p.amount ?? 0.4, shadow_value: 0, path: res, resource_id: '', should_transfer_color: true, edge_smooth_value: p.smooth ?? 0.2, spill_value: p.spill ?? 0.5, version: 'v2' }),
   anim: () => ({ id: uid(), type: 'sticker_animation', animations: [], multi_language_current: 'none' }),
 };
 function segment({ materialId, refs, src, tgt, speed = 1, volume = 1, clip, keyframes = [], renderIndex = 0, trackIndex = 0, visual = true }) {
@@ -161,12 +162,12 @@ function textMaterial(style, scale, fontFile) {
 }
 
 // the draft itself. media: clip id -> { path, kind, duration, width, height, hasAudio, inOffset }
-function buildDraft({ project, media, fonts = {}, transitions = new Map(), version, name, textScale }) {
+function buildDraft({ project, media, fonts = {}, transitions = new Map(), chromaPath = null, version, name, textScale }) {
   const S = project.settings, W = S.width, H = S.height;
   // timeline ranges on the frame grid, so neighbouring clips meet exactly
   const onGrid = (t) => Math.round((Math.round(t * S.fps) / S.fps) * US);
   const tgtOf = (c) => { const a = onGrid(c.start), b = onGrid(c.start + clipDur(c)); return { start: a, duration: Math.max(1, b - a) }; };
-  const mats = { videos: [], audios: [], texts: [], speeds: [], placeholder_infos: [], canvases: [], sound_channel_mappings: [], material_colors: [], vocal_separations: [], beats: [], audio_fades: [], material_animations: [], transitions: [] };
+  const mats = { videos: [], audios: [], texts: [], speeds: [], placeholder_infos: [], canvases: [], sound_channel_mappings: [], material_colors: [], vocal_separations: [], beats: [], audio_fades: [], material_animations: [], transitions: [], chromas: [] };
   const add = (k, m) => { mats[k].push(m); return m.id; };
   const notes = new Set();
   const tracks = [];
@@ -199,6 +200,9 @@ function buildDraft({ project, media, fonts = {}, transitions = new Map(), versi
       const refs = [add('speeds', extras.speed(sp)), add('placeholder_infos', extras.placeholder()), add('canvases', extras.canvas()), add('sound_channel_mappings', extras.channels()), add('material_colors', extras.color()), add('vocal_separations', extras.vocal())];
       const inn = f.kind === 'image' ? 0 : c.in - (f.inOffset || 0);
       const timeOf = f.kind === 'image' ? (t) => us(t) : (t) => us(inn + t * sp);
+      const key = (c.effects || []).find((e) => e.type === 'key' && e.on !== false);
+      if (key && chromaPath) refs.push(add('chromas', extras.chroma(key.params || {}, chromaPath)));
+      else if (key) notes.add('Green screen was left out: CapCut\'s own files for it were not found. Turn on Chroma key there.');
       const w = winByA.get(c.id);
       if (w) {
         const t = pickTransition(transitions, w.type);
@@ -335,4 +339,12 @@ function writeDraft({ root = defaultRoot(), name, draft, duration, coverFile, me
   return { dir, name: folderName };
 }
 
-module.exports = { buildDraft, writeDraft, defaultRoot, capcutExe, localVersion, knownTransitions };
+// the folder of CapCut's own green screen shader, in the newest version on this computer
+function chromaPath(apps = path.join(process.env.LOCALAPPDATA || '', 'CapCut', 'Apps')) {
+  let list = [];
+  try { list = fs.readdirSync(apps).filter((d) => /^\d/.test(d)).sort((a, b) => b.localeCompare(a, undefined, { numeric: true })); } catch { return null; }
+  const hit = list.map((v) => path.join(apps, v, 'Resources', 'Chroma2')).find((p) => fs.existsSync(p));
+  return hit ? hit.replace(/\\/g, '/') : null;
+}
+
+module.exports = { chromaPath, buildDraft, writeDraft, defaultRoot, capcutExe, localVersion, knownTransitions };

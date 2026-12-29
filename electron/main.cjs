@@ -3,6 +3,7 @@
 const path = require('node:path');
 const fs = require('node:fs');
 const { app, BrowserWindow, ipcMain, dialog, protocol, shell, Menu } = require('electron');
+const crypto = require('node:crypto');
 const store = require('./store.cjs');
 const { mediaEntry, ProxyQueue, ThumbQueue } = require('./media.cjs');
 const { importReel, isReel } = require('./import-reel.cjs');
@@ -58,9 +59,9 @@ const cacheDirFor = (projectPath) => path.join(path.dirname(projectPath), path.b
 // something else changed the project (another window, a script), and saving over it would lose that
 const known = new Map();
 const stamp = (p) => { try { known.set(p, fs.statSync(p).mtimeMs); } catch { /* not there */ } };
-function readProject(p) {
+function readProject(p, { peek } = {}) {
   const project = JSON.parse(fs.readFileSync(p, 'utf8'));
-  stamp(p);
+  if (!peek) stamp(p);
   // media that moved or vanished is reported, not dropped. A file that is gone from its saved absolute
   // path but sits at the same place relative to the project (the folder was copied to another drive or
   // machine) is picked up from there.
@@ -74,10 +75,10 @@ function readProject(p) {
   return project;
 }
 // media that came in from another editor's project file is looked at here, the first time it is needed
-async function probeNew(project) {
+async function probeNew(project, quietly) {
   const todo = project.media.filter((m) => m.unprobed && !m.missing);
   if (!todo.length) return;
-  send('busy', { text: `Reading ${todo.length} media file${todo.length > 1 ? 's' : ''}…` });
+  if (!quietly) send('busy', { text: `Reading ${todo.length} media file${todo.length > 1 ? 's' : ''}…` });
   const next = async () => {
     for (let m; (m = todo.shift());) {
       try {
@@ -87,7 +88,7 @@ async function probeNew(project) {
       } catch { /* unreadable: it keeps what the other editor wrote */ }
     }
   };
-  try { await Promise.all([next(), next(), next(), next()]); } finally { send('busy', null); }
+  try { await Promise.all([next(), next(), next(), next()]); } finally { if (!quietly) send('busy', null); }
 }
 function writeProject(p, project) {
   // media paths are also stored relative to the project file (format 2), so the folder can move
@@ -440,9 +441,9 @@ function registerIpc() {
     const r = await dialog.showSaveDialog(win, { title: 'Export video', defaultPath: `${name || 'video'}.mp4`, filters: [{ name: 'MP4 video', extensions: ['mp4'] }] });
     return r.canceled ? null : r.filePath;
   });
-  ipcMain.handle('export:start', async (_, { project, projectPath, texts, luts, plan, captions, out, opts }) => {
-    exportAbort = new AbortController();
-    const dir = path.join(cacheDirFor(projectPath), 'text');
+  // what the editor drew for an export (texts, colour tables), as files for ffmpeg
+  function exportFiles(projectPath, { texts, luts }, sub = '') {
+    const dir = path.join(cacheDirFor(projectPath), `text${sub}`);
     fs.mkdirSync(dir, { recursive: true });
     const textImages = {};
     for (const [id, t] of Object.entries(texts || {})) {
@@ -451,7 +452,7 @@ function registerIpc() {
       textImages[id] = { path: f, width: t.width, height: t.height };
     }
     // each clip's colour effects, as one LUT the renderer built
-    const lutDir = path.join(cacheDirFor(projectPath), 'luts');
+    const lutDir = path.join(cacheDirFor(projectPath), `luts${sub}`);
     fs.mkdirSync(lutDir, { recursive: true });
     const lutFiles = {}, tableFile = {};
     for (const [k, text] of Object.entries(luts?.tables || {})) {
@@ -460,12 +461,51 @@ function registerIpc() {
       tableFile[k] = f;
     }
     for (const [id, k] of Object.entries(luts?.of || {})) if (tableFile[k]) lutFiles[id] = tableFile[k];
+    return { textImages, lutFiles };
+  }
+  ipcMain.handle('export:start', async (_, { project, projectPath, texts, luts, plan, captions, out, opts }) => {
+    exportAbort = new AbortController();
     try {
-      const r = await exportProject({ project, textImages, lutFiles, plan, captions, out, opts: { ...opts, tempDir: cacheDirFor(projectPath) }, signal: exportAbort.signal, onProgress: (p) => send('export:progress', p) });
+      const r = await exportProject({ project, ...exportFiles(projectPath, { texts, luts }), plan, captions, out, opts: { ...opts, tempDir: cacheDirFor(projectPath) }, signal: exportAbort.signal, onProgress: (p) => send('export:progress', p) });
       return r;
     } finally { exportAbort = null; }
   });
   ipcMain.handle('export:cancel', () => exportAbort?.abort());
+
+  // ── playing a project from the home page: a small video of it, made once and kept until its timeline changes.
+  // The project file itself is only read, so this never counts as opening or editing it. ──
+  let watchAbort = null;
+  const watchFile = (p, project) => {
+    const files = project.media.map((m) => { try { const s = fs.statSync(m.path); return [m.path, s.size, s.mtimeMs]; } catch { return [m.path]; } });
+    const key = crypto.createHash('sha1').update(JSON.stringify([1, app.getVersion(), project.settings, project.tracks, project.clips, project.luts, files])).digest('hex').slice(0, 16);
+    return path.join(cacheDirFor(p), `watch-${key}.mp4`);
+  };
+  ipcMain.handle('watch:open', async (_, p) => {
+    const project = readProject(p, { peek: true }), file = watchFile(p, project), missing = project.media.filter((m) => m.missing).length;
+    if (fs.existsSync(file)) return { file, missing };
+    await probeNew(project, true);
+    return { project, missing };
+  });
+  ipcMain.handle('watch:make', async (_, { projectPath, project, texts, luts, plan, captions, opts }) => {
+    watchAbort?.abort();
+    const mine = watchAbort = new AbortController(), dir = cacheDirFor(projectPath);
+    // named after the file as it is on disk, which is what the next click looks at
+    const file = watchFile(projectPath, readProject(projectPath, { peek: true })), tmp = `${file}.part.mp4`;
+    fs.mkdirSync(dir, { recursive: true });
+    const gone = new Set(project.media.filter((m) => !fs.existsSync(m.path)).map((m) => m.id));
+    const job = { project: { ...project, clips: project.clips.filter((c) => !gone.has(c.mediaId)) }, ...exportFiles(projectPath, { texts, luts }, '-watch'), plan: { ...plan, windows: plan.windows.map((w) => { const lost = (id) => gone.has(project.clips.find((c) => c.id === id)?.mediaId); return { ...w, aId: w.aId && lost(w.aId) ? null : w.aId, lost: lost(w.bId) }; }).filter((w) => !w.lost) }, captions, out: tmp, signal: mine.signal, onProgress: (x) => { if (!mine.signal.aborted) send('watch:progress', { path: projectPath, ...x }); } };
+    // the preview copies are quicker to read than the originals, where they exist (see-through ones need the original)
+    const source = (m) => (m.kind === 'video' && !m.alpha && m.proxy && fs.existsSync(m.proxy) ? m.proxy : null);
+    try {
+      const make = (hw) => exportProject({ ...job, opts: { ...opts, quality: 'small', tempDir: dir, source, hw } });
+      // the graphics card reads 4K phone clips several times faster; without one that can, it is done the slow way
+      try { await make(true); } catch (e) { if (mine.signal.aborted) throw e; await make(false); }
+      for (const f of fs.readdirSync(dir)) if (/^watch-[0-9a-f]{16}\.mp4$/.test(f)) { try { fs.rmSync(path.join(dir, f)); } catch { /* still playing somewhere */ } }
+      fs.renameSync(tmp, file);
+      return { file, missing: gone.size };
+    } catch (e) { if (mine.signal.aborted) return { cancelled: true }; throw e; } finally { fs.rmSync(tmp, { force: true }); if (watchAbort === mine) watchAbort = null; }
+  });
+  ipcMain.handle('watch:cancel', () => watchAbort?.abort());
   ipcMain.handle('shell:reveal', (_, f) => shell.showItemInFolder(f));
   ipcMain.handle('shell:open', (_, f) => shell.openPath(f));
 

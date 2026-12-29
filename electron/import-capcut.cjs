@@ -197,7 +197,6 @@ function convertDraft(draft, { name, resolve = (p) => p, now = new Date() } = {}
         const keys = { x: kf.KFTypePositionX?.map((q) => ({ t: q.t, v: q.v * (W / 2) })), y: kf.KFTypePositionY?.map((q) => ({ t: q.t, v: -q.v * (H / 2) })), scale: kf.KFTypeScaleX, rotation: kf.KFTypeRotation, opacity: kf.KFTypeAlpha || kf.KFTypeGlobalAlpha };
         for (const r of refs) {
           if (r.k === 'common_mask' || r.k === 'masks') note('mask left out: the whole picture shows');
-          if (r.k === 'chromas') note('chroma key left out');
           if (r.k === 'canvases' && r.m.type === 'canvas_blur') note('blurred background left out');
           if (r.k === 'material_animations') for (const a of r.m.animations || []) {
             if (/^fade in$/i.test(a.name) && a.type === 'in') c.fadeIn = r4(sec(a.duration)); else if (/^fade out$/i.test(a.name) && a.type === 'out') c.fadeOut = r4(sec(a.duration)); else note(k === 'videos' ? 'clip animation left out' : 'text animation left out');
@@ -224,13 +223,15 @@ function convertDraft(draft, { name, resolve = (p) => p, now = new Date() } = {}
           pending = { end: start + dur, tr: { type, duration: r4(Math.max(0.1, sec(tn.duration) || 0.4)) } };
         }
         if (cl.flip?.horizontal || cl.flip?.vertical) c.flip = { ...(cl.flip.horizontal ? { h: true } : {}), ...(cl.flip.vertical ? { v: true } : {}) };
-        const effects = fxOf(refs, s.enable_adjust !== false);
+        const effects = fxOf(refs, s.enable_adjust !== false), chroma = refs.find((r) => r.k === 'chromas')?.m;
+        if (chroma?.color) effects.unshift({ id: id('fx'), type: 'key', on: true, strength: 1, params: { color: chroma.color.slice(0, 7), amount: r4(chroma.intensity_value ?? 0.2), smooth: r4(chroma.edge_smooth_value || 0), spill: r4(chroma.spill_value || 0) } });
         if (effects.length) c.effects = effects;
 
         if (open) { // a compound clip: its contents, in place
           finish();
           if (Object.keys(c.keyframes).length) note('animation of a compound clip left out');
-          if (effects.length) note('colour of a compound clip left out');
+          if (chroma) note('green screen of a compound clip left out');
+          if (effects.some((e) => e.type !== 'key')) note('colour of a compound clip left out');
           lane.nested.push({ clip: c, inner: lanesOf(inner, depth + 1, M), dur });
           continue;
         }
@@ -426,12 +427,15 @@ function listDrafts({ root = defaultRoot(), out }) {
   return fs.readdirSync(root, { withFileTypes: true }).filter((d) => d.isDirectory() && !d.name.startsWith('.')).map((d) => {
     const dir = path.join(root, d.name), timelines = timelinesOf(dir).map((t) => {
       const e = man[`${d.name}|${t.id}`], there = e && fs.existsSync(e.file);
-      return { id: t.id, name: t.name || d.name, modified: t.modified, file: there ? e.file : null, notes: there ? e.notes : [], missing: there ? e.missing : 0, state: e?.empty && t.modified <= e.source ? 'empty' : !there ? 'new' : t.modified > e.source ? 'changed' : 'done' };
+      return { id: t.id, name: t.name || d.name, modified: t.modified, file: there ? e.file : null, notes: there ? e.notes : [], missing: there ? e.missing : 0, state: e?.empty && t.modified <= e.source ? 'empty' : !there ? 'new' : t.modified > e.source ? 'changed' : outdated(e) ? 'better' : 'done' };
     });
     const cover = path.join(dir, 'draft_cover.jpg');
     return { name: d.name, dir, cover: fs.existsSync(cover) ? cover : null, modified: Math.max(0, ...timelines.map((t) => t.modified)), timelines };
   }).filter((d) => d.timelines.length).sort((a, b) => b.modified - a.modified);
 }
+
+// imported before Cutline had green screen: such a project is made again, unless it was edited here
+const outdated = (e) => (e?.notes || []).some((n) => n.startsWith('chroma key left out')) && !editedSince(e);
 
 /** Imports drafts (all of them without `names`). Unchanged ones are skipped, ones edited here since are left alone. */
 async function importDrafts({ root = defaultRoot(), out, names: only, places, onProgress, signal }) {
@@ -448,11 +452,13 @@ async function importDrafts({ root = defaultRoot(), out, names: only, places, on
     for (const t of timelinesOf(d.dir)) {
       const key = `${d.name}|${t.id}`, old = man[key], there = old?.file && fs.existsSync(old.file);
       const name = t.name && t.name !== d.name ? `${d.name} - ${t.name}` : d.name;
-      if (old && t.modified <= old.source && (there || old.empty)) { if (old.empty) result.empty++; else { if (!old.mark && !editedSince(old)) old.mark = editMark(readJson(old.file)); result.unchanged++; result.files.push(old.file); } continue; }
+      if (old && t.modified <= old.source && (there || old.empty) && !(there && outdated(old))) { if (old.empty) result.empty++; else { if (!old.mark && !editedSince(old)) old.mark = editMark(readJson(old.file)); result.unchanged++; result.files.push(old.file); } continue; }
       if (there && editedSince(old)) { result.kept.push(name); result.files.push(old.file); continue; }
       try {
         const { project, notes } = convertDraft(readJson(t.file), { name, resolve: (p) => find(p, d.dir) });
         if (!project.clips.length) { man[key] = { empty: true, source: t.modified }; result.empty++; continue; }
+        // footage found last time stays found (the same draft gives its files in the same order)
+        if (there) { const was = readJson(old.file).media || []; project.media.forEach((m, i) => { const w = was[i]; if (w && !fs.existsSync(m.path) && names(w.path).pop() === names(m.path).pop() && fs.existsSync(w.path)) m.path = w.path; }); }
         const missing = project.media.filter((m) => !fs.existsSync(m.path)).length;
         project.importedFrom = { app: 'capcut', draft: d.dir, timeline: t.id, notes };
         const dir = path.join(out, safeName(d.name));

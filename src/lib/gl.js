@@ -23,9 +23,29 @@ in vec2 vUv;
 uniform sampler2D uTex;
 uniform sampler3D uLut;
 uniform float uFlip, uOpacity, uLutOn, uLutN;
+uniform int uKeyMode; // green screen: 0 off, 1 by hue, 2 by RGB distance (keyOf in effects.js)
+uniform vec3 uKeyRgb;
+uniform vec2 uKeyUv;
+uniform vec4 uKey; // reach, soft edge, colour cast, 1 = green 2 = blue
 out vec4 o;
+vec4 src(vec2 p) { return texture(uTex, vec2(p.x, uFlip > 0.5 ? 1.0 - p.y : p.y)); }
+vec3 un(vec4 c) { return c.a > 0.0 ? c.rgb / c.a : vec3(0.0); }
+vec2 uvOf(vec3 c) { return vec2(dot(c, vec3(-0.168736, -0.331264, 0.5)), dot(c, vec3(0.5, -0.418688, -0.081312))); }
 void main() {
-  vec4 c = texture(uTex, vec2(vUv.x, uFlip > 0.5 ? 1.0 - vUv.y : vUv.y));
+  vec4 c = src(vUv);
+  if (uKeyMode > 0) {
+    vec3 s = un(c);
+    float d = 0.0;
+    if (uKeyMode == 1) { // the average of the pixel and its neighbours, as ffmpeg's chromakey does
+      vec2 dx = dFdx(vUv), dy = dFdy(vUv);
+      for (int y = -1; y <= 1; y++) for (int x = -1; x <= 1; x++) d += distance(uvOf(un(src(vUv + float(x) * dx + float(y) * dy))), uKeyUv) / 1.41421356;
+      d /= 9.0;
+    } else d = distance(s, uKeyRgb) / 1.7320508;
+    if (uKey.w > 1.5) s.b -= max(s.b - (s.r + s.g) * 0.5, 0.0) * uKey.z;
+    else s.g -= max(s.g - (s.r + s.b) * 0.5, 0.0) * uKey.z;
+    float a = c.a * clamp((d - uKey.x) / uKey.y, 0.0, 1.0);
+    c = vec4(s * a, a);
+  }
   if (uLutOn > 0.5 && c.a > 0.0) {
     vec3 s = clamp(c.rgb / c.a, 0.0, 1.0);
     s = texture(uLut, (s * (uLutN - 1.0) + 0.5) / uLutN).rgb;
@@ -241,7 +261,7 @@ export class Compositor {
   }
   clear(f, rgba = [0, 0, 0, 0]) { const gl = this.gl; this.target(f); gl.disable(gl.BLEND); gl.clearColor(...rgba); gl.clear(gl.COLOR_BUFFER_BIT); }
   // draw a texture as a quad: mat maps the unit square to target pixels (y down)
-  drawQuad(dst, tex, mat, { flip = 0, opacity = 1, lut = null, blend = true } = {}) {
+  drawQuad(dst, tex, mat, { flip = 0, opacity = 1, lut = null, key = null, blend = true } = {}) {
     const gl = this.gl, { p, u } = this.quad;
     const [w, h] = this.target(dst);
     gl.useProgram(p);
@@ -251,6 +271,8 @@ export class Compositor {
     gl.activeTexture(gl.TEXTURE0); gl.bindTexture(gl.TEXTURE_2D, tex); gl.uniform1i(u.uTex, 0);
     gl.activeTexture(gl.TEXTURE1); gl.bindTexture(gl.TEXTURE_3D, (lut || this.dummy3d).t); gl.uniform1i(u.uLut, 1);
     gl.uniform1f(u.uLutOn, lut ? 1 : 0); gl.uniform1f(u.uLutN, lut ? lut.size : 2);
+    gl.uniform1i(u.uKeyMode, key ? (key.mode === 'hue' ? 1 : 2) : 0);
+    if (key) { gl.uniform3f(u.uKeyRgb, ...key.rgb); gl.uniform2f(u.uKeyUv, ...key.uv); gl.uniform4f(u.uKey, key.sim, key.blend, key.spill, key.spillOf === 'blue' ? 2 : 1); }
     gl.uniform1f(u.uFlip, flip); gl.uniform1f(u.uOpacity, opacity);
     gl.drawArrays(gl.TRIANGLE_STRIP, 0, 4);
   }
@@ -296,20 +318,20 @@ export class Compositor {
     const tex = L.el && this.source(L.el);
     if (!tex || !(L.opacity > 0)) return;
     const bw = Math.max(1, L.bw * k), bh = Math.max(1, L.bh * k);
-    let src = tex, flip = 0, lut = L.lut, fh = Boolean(L.mirror?.h), fv = Boolean(L.mirror?.v); // mirrored before effects, as in the export
+    let src = tex, flip = 0, lut = L.lut, key = L.key, fh = Boolean(L.mirror?.h), fv = Boolean(L.mirror?.v); // mirrored before effects, as in the export
     if (L.fx?.length) {
       let f = this.fbo(Math.max(2, Math.round(bw)), Math.max(2, Math.round(bh)));
       this.clear(f);
-      this.drawQuad(f, tex, [fh ? -f.w : f.w, 0, 0, 0, fv ? -f.h : f.h, 0, fh ? f.w : 0, fv ? f.h : 0, 1], { lut, blend: false });
+      this.drawQuad(f, tex, [fh ? -f.w : f.w, 0, 0, 0, fv ? -f.h : f.h, 0, fh ? f.w : 0, fv ? f.h : 0, 1], { lut, key, blend: false });
       f = this.applyFx(f, L.fx, f.w / L.bw);
-      src = f.tex; flip = 1; lut = null; fh = fv = false;
+      src = f.tex; flip = 1; lut = key = null; fh = fv = false;
     }
     const w = bw * L.scale, h = bh * L.scale, r = (L.rotation * Math.PI) / 180, c = Math.cos(r), s = Math.sin(r);
     // a negative axis draws the picture mirrored around its own centre
     const mw = fh ? -w : w, mh = fv ? -h : h;
     const a = c * mw, b = s * mw, cc = -s * mh, d = c * mh;
     const cx = L.cx * k, cy = L.cy * k;
-    this.drawQuad(dst, src, [a, b, 0, cc, d, 0, cx - 0.5 * (a + cc), cy - 0.5 * (b + d), 1], { flip, opacity: L.opacity, lut });
+    this.drawQuad(dst, src, [a, b, 0, cc, d, 0, cx - 0.5 * (a + cc), cy - 0.5 * (b + d), 1], { flip, opacity: L.opacity, lut, key });
   }
 
   // plan: [{ type: 'layer', ...L } | { type: 'adjust', lut, fx, mix } | { type: 'transition', kind, p, a, b }]

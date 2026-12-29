@@ -39,6 +39,8 @@
 | 🔀 | **24 transitions** | Dissolves, whips, wipes and circles that look the same in the preview and the export. |
 | ❄️ | **Freeze, mirror and speed** | Hold a frame, flip a shot or run it from 0.25× to 4×, and later clips make room. |
 | ◆ | **Keyframes** | Animate position, scale, rotation and opacity by dragging in the preview. |
+| 🟩 | **Green screen** | Remove a green, blue or other plain background, the same in the preview and the export. |
+| ▶️ | **Play from Home** | Watch any project from its picture on the Home page without opening it. |
 | 📥 | **Bring in CapCut projects** | Turn the drafts already on your computer into Cutline projects. CapCut's files are never changed. |
 | 📤 | **Export or carry on elsewhere** | Save an MP4 at full quality, or send the timeline to CapCut or DaVinci Resolve. |
 

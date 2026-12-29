@@ -103,6 +103,20 @@ function fxChain(fx, k, { enable, alpha } = {}) {
   return out;
 }
 
+// green screen (keyOf in effects.js) as ffmpeg filters, the same sums as the preview. The key colour is compared in
+// full-range BT.601 numbers whatever the file uses. keep: the picture has see-through parts of its own to keep.
+function keyFilter(key, { keep } = {}) {
+  if (!key) return '';
+  const byte = (x) => Math.max(0, Math.min(255, Math.round(x))).toString(16).padStart(2, '0'), num = (x) => Math.max(0.00001, Math.min(1, x)).toFixed(5);
+  let f = key.mode === 'hue'
+    ? `scale=out_color_matrix=bt601:out_range=full,format=yuva444p,chromakey=color=0x80${byte(key.uv[0] * 255 + 128)}${byte(key.uv[1] * 255 + 128)}:similarity=${num(key.sim)}:blend=${num(key.blend)}:yuv=1,scale=in_color_matrix=bt601:in_range=full,format=rgba`
+    : `colorkey=color=0x${key.rgb.map((x) => byte(x * 255)).join('')}:similarity=${num(key.sim)}:blend=${num(key.blend)},format=rgba`;
+  if (key.spill > 0) f += `,despill=type=${key.spillOf}:mix=0.5:expand=0:${key.spillOf}=${n4(-key.spill)}`;
+  if (!keep) return `format=rgba,${f}`;
+  const i = lbl++;
+  return `format=rgba,split[ky${i}a][ky${i}b];[ky${i}a]alphaextract[ky${i}c];[ky${i}b]${f},split[ky${i}d][ky${i}e];[ky${i}d]alphaextract[ky${i}f];[ky${i}c][ky${i}f]blend=all_mode=multiply[ky${i}g];[ky${i}e][ky${i}g]alphamerge`;
+}
+
 async function exportProject({ project, textImages, lutFiles = {}, plan = {}, captions = null, out, opts = {}, onProgress, signal }) {
   warned.clear();
   lbl = 0; ops = 0;
@@ -119,7 +133,8 @@ async function exportProject({ project, textImages, lutFiles = {}, plan = {}, ca
   const totalFrames = Math.round((B0 - A0) * fps);
   const report = (stage, f) => onProgress?.({ stage, fraction: Math.max(0, Math.min(1, f)) });
   const enc = encoderArgs(opts.quality);
-  const fxOf = plan.fx || {};
+  const fxOf = plan.fx || {}, keyOf = plan.key || {};
+  const pictureOf = (m) => opts.source?.(m) || m.path; // a quick preview reads the small copies
   const windows = (plan.windows || []).map((w) => ({ ...w, a: w.aId ? clips.get(w.aId) : null, b: clips.get(w.bId) })).filter((w) => w.b && tracks.get(w.trackId) && !tracks.get(w.trackId).hidden);
 
   const drawable = (c) => {
@@ -240,24 +255,25 @@ async function exportProject({ project, textImages, lutFiles = {}, plan = {}, ca
           pre = Math.max(0, -srcS) / sp;
           post = Math.max(0, srcE - maxT) / sp;
           const ss = Math.min(Math.max(0, srcS), Math.max(0, maxT - 0.2));
-          args.push('-ss', n4(ss), '-t', n4(Math.max(0.25, Math.min(srcE, maxT) - ss + 0.2)), '-i', m.path);
+          args.push(...(opts.hw ? ['-hwaccel', 'auto'] : []), '-ss', n4(ss), '-t', n4(Math.max(0.25, Math.min(srcE, maxT) - ss + 0.2)), '-i', pictureOf(m));
         }
         const idx = inputs++;
         const fx = fxOf[c.id] || [];
-        const lut = lutFiles[c.id] ? `lut3d=file=${escPath(lutFiles[c.id])}:interp=trilinear` : '';
+        const lut = lutFiles[c.id] ? `lut3d=file=${escPath(lutFiles[c.id])}:interp=trilinear` : '', key = keyFilter(keyOf[c.id], { keep: still || m?.alpha });
         let f;
         // scale down first: converting a 4K frame to RGBA before shrinking it costs more than everything else.
         // a still (text or image) is decoded and scaled once, then repeated; looping the file instead re-decodes it every frame
         if (still) {
-          f = `[${idx}:v]scale=${even(fw)}:${even(fh)}:flags=bicubic,format=rgba${mirror}${lut ? ',' + lut : ''},loop=loop=${Math.ceil((e - s) * fps) + 2}:size=1:start=0,setpts=N/${fps}/TB`;
+          f = `[${idx}:v]scale=${even(fw)}:${even(fh)}:flags=bicubic,format=rgba${mirror}${key ? ',' + key : ''}${lut ? ',' + lut : ''},loop=loop=${Math.ceil((e - s) * fps) + 2}:size=1:start=0,setpts=N/${fps}/TB`;
           const fc = fxChain(fx, k, { alpha: true });
           if (fc.length) f += ',' + fc.join(',') + ',format=rgba';
         } else {
           f = `[${idx}:v]setpts=(PTS-STARTPTS)/${n4(sp)},fps=${fps}`;
           if (pre > 0 || post > 0) f += `,tpad=start_mode=clone:start_duration=${n4(pre)}:stop_mode=clone:stop_duration=${n4(post + 0.2)}`;
           f += `,scale=${even(fw)}:${even(fh)}:flags=bicubic${mirror}`;
+          if (key) f += ',' + key;
           if (lut) f += ',' + lut;
-          const fc = fxChain(fx, k, { alpha: m.alpha });
+          const fc = fxChain(fx, k, { alpha: m.alpha || Boolean(key) });
           if (fc.length) f += ',' + fc.join(',');
           f += ',format=rgba';
         }
@@ -366,4 +382,4 @@ async function exportProject({ project, textImages, lutFiles = {}, plan = {}, ca
 const warned = new Set();
 const warnOnce = (w) => warned.add(w);
 
-module.exports = { exportProject, expr, opacityFilter, fxChain, escPath, encoderArgs };
+module.exports = { exportProject, keyFilter, expr, opacityFilter, fxChain, escPath, encoderArgs };

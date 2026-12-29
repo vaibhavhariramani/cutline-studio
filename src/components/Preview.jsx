@@ -8,7 +8,7 @@
 import { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { editor, clock, preview, commitFrom, commit, toast } from '../store.js';
 import * as TL from '@cutline/engine';
-import { pictureFx } from '@cutline/engine';
+import { pictureFx, keyOf } from '@cutline/engine';
 import { baseSize, addMediaClip } from '../actions.js';
 import { toggle, step, seek, pause } from '../playback.js';
 import { tc } from '../lib/format.js';
@@ -55,7 +55,7 @@ export function framePlan(p, t, elOf, wins = TL.transitionWindows(p), { bypassFx
     const el = c.kind === 'text' ? imageEl(b.bitmap.url) : m?.kind === 'image' ? imageEl(srcOf(m)) : elOf(c);
     const spec = bypassFx ? null : lutSpec(p, c.effects);
     return { type: 'layer', c, m, el, tf, bw: b.w, bh: b.h, w: b.w * tf.scale, h: b.h * tf.scale, cx: p.settings.width / 2 + tf.x, cy: p.settings.height / 2 + tf.y,
-      scale: tf.scale, rotation: tf.rotation, opacity: tf.opacity, mirror: c.flip, lutSpec: spec, fx: bypassFx ? [] : pictureFx(c.effects) };
+      scale: tf.scale, rotation: tf.rotation, opacity: tf.opacity, mirror: c.flip, lutSpec: spec, key: keyOf(c.effects), fx: bypassFx ? [] : pictureFx(c.effects) };
   };
   for (const tr of p.tracks) {
     if (tr.kind === 'audio' || tr.hidden) continue;
