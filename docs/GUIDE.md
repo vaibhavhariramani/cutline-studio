@@ -56,6 +56,23 @@ tested and what is known not to work.
   picture-in-picture and backgrounds as their own layers, zooms as keyframes, captions as text
   clips, sound effects as audio clips.
 
+## Import from CapCut
+
+*Home › CapCut projects* (or *File › Import CapCut projects…*) lists the drafts in CapCut's own folder,
+`%LOCALAPPDATA%\CapCut\User Data\Projects\com.lveditor.draft`. Import one, or all of them. Projects are saved in
+`Documents\Cutline\CapCut`, one folder per draft, and use your original footage, so nothing is copied.
+
+- **Comes across:** cuts, speed, volume and fades, position, size, turn and opacity with their keyframes, text and captions
+  with colour and outline, compound clips (opened up into their parts), and the transitions Cutline also has.
+- **Does not:** masks, stickers, text templates and animations, HSL and LUT colour, and curved speed ramps
+  (they play at their average speed). *Differences* on each project lists what was left out there.
+- **Fonts:** CapCut's own fonts are replaced by the closest one unless they are installed on the computer.
+- **Missing footage:** a file that moved is looked for on all drives by its name, folder and length. If it is not found,
+  the clip keeps its place and shows as missing; *Look for missing files* tries again.
+- **Again later:** importing again updates projects that changed in CapCut. A project you have edited in Cutline is left alone.
+
+From a terminal: `node scripts/import-capcut.cjs <output folder> [draft name…]`.
+
 ## New in 0.4
 
 - **The workspace.** Library and Inspector on each side of the viewer, the assistant down the right, the timeline below.

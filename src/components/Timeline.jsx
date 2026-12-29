@@ -88,7 +88,7 @@ export default function Timeline() {
   const width = Math.max(dur + 30, 60) * pps + HEAD;
   const fps = project.settings.fps;
 
-  useEffect(() => { const id = setTimeout(() => quiet({ ...editor.get().project, view: { ...editor.get().project.view, pxPerSec: pps } }), 600); return () => clearTimeout(id); }, [pps]);
+  useEffect(() => { const id = setTimeout(() => { const p = editor.get().project; if (p && p.view?.pxPerSec !== pps) quiet({ ...p, view: { ...p.view, pxPerSec: pps } }); }, 600); return () => clearTimeout(id); }, [pps]);
   // keep the playhead in view while playing
   useEffect(() => clock.subscribe(({ t, playing }) => {
     const el = scroller.current;

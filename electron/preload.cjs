@@ -50,6 +50,7 @@ contextBridge.exposeInMainWorld('cutline', {
     start: (job) => ipcRenderer.invoke('export:start', job),
     cancel: () => ipcRenderer.invoke('export:cancel'),
   },
+  capcut: { list: () => ipcRenderer.invoke('capcut:list'), import: (names) => ipcRenderer.invoke('capcut:import', names), cancel: () => ipcRenderer.invoke('capcut:cancel') },
   scan: { last: () => ipcRenderer.invoke('scan:last'), start: () => ipcRenderer.invoke('scan:start'), cancel: () => ipcRenderer.invoke('scan:cancel') },
   shell: { reveal: (f) => ipcRenderer.invoke('shell:reveal', f), open: (f) => ipcRenderer.invoke('shell:open', f) },
   agent: {

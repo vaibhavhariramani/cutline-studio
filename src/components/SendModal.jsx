@@ -24,7 +24,7 @@ export default function SendModal({ target: initial, close }) {
     setErr(null); setDone(null); setMsg(null); setProg({ stage: 'Preparing', fraction: 0 });
     try {
       await saveThumb(); await save();
-      const r = await api.handoff.start({ target, project, projectPath: path, texts: textBitmaps(project), luts: await exportLuts(project), plan: exportPlan(project), opts: { bake } });
+      const r = await api.handoff.start({ target, project, projectPath: path, texts: await textBitmaps(project), luts: await exportLuts(project), plan: exportPlan(project), opts: { bake } });
       setDone(r);
     } catch (e) { setErr(clean(e)); }
     setProg(null);

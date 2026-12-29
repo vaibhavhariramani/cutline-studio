@@ -39,6 +39,7 @@
 | 🔀 | **24 transitions** | Dissolves, whips, wipes and circles that look the same in the preview and the export. |
 | ❄️ | **Freeze, mirror and speed** | Hold a frame, flip a shot or run it from 0.25× to 4×, and later clips make room. |
 | ◆ | **Keyframes** | Animate position, scale, rotation and opacity by dragging in the preview. |
+| 📥 | **Bring in CapCut projects** | Turn the drafts already on your computer into Cutline projects. CapCut's files are never changed. |
 | 📤 | **Export or carry on elsewhere** | Save an MP4 at full quality, or send the timeline to CapCut or DaVinci Resolve. |
 
 Everything in detail: [the guide](docs/GUIDE.md).
@@ -168,6 +169,7 @@ cutline-studio
 - [x] Multi-track timeline, keyframes, effects, LUTs and transitions
 - [x] Auto captions on your own computer
 - [x] Send to CapCut and DaVinci Resolve
+- [x] Import CapCut projects
 - [x] Silence removal, beat markers and freeze frames
 - [x] Light theme and web demo
 - [x] Edit by transcript, versions and motion graphics

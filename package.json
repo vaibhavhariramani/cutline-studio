@@ -1,7 +1,7 @@
 {
   "name": "cutline-studio",
   "productName": "Cutline Studio",
-  "version": "0.4.0",
+  "version": "0.5.0",
   "description": "A timeline video editor with auto captions, silence removal and a chat assistant that edits for you.",
   "main": "electron/main.cjs",
   "author": "Vaibhav Hariramani",

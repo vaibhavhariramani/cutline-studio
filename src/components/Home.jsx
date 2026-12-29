@@ -2,10 +2,11 @@
 // already exist on this computer (Cutline projects, talking-head pipeline projects that can be
 // imported, Hyperframes projects and folders worked on with Claude Code).
 import { useEffect, useMemo, useState } from 'react';
-import { toast } from '../store.js';
+import { editor, toast } from '../store.js';
 import { newProject, openProject, importPipeline, setProject, openHyperframes } from '../actions.js';
 import { short } from '../lib/format.js';
 import Icon, { IconButton } from './Icon.jsx';
+import CapCutDrafts from './CapCutDrafts.jsx';
 
 const api = window.cutline;
 const when = (ms) => {
@@ -30,7 +31,8 @@ export default function Home({ openSettings, settings }) {
   const [scan, setScan] = useState(null);
   const [progress, setProgress] = useState(null);
   const [filter, setFilter] = useState('');
-  const [tab, setTab] = useState('recent');
+  const [tab, setTab] = useState(() => editor.get().homeTab || 'recent');
+  useEffect(() => { editor.set({ homeTab: null }); return api.on('menu', (m) => { if (m === 'import-capcut') setTab('capcut'); }); }, []);
 
   const loadRecent = () => api.project.recentInfo().then(setRecent);
   useEffect(() => { loadRecent(); api.scan.last().then(setScan); }, []);
@@ -54,6 +56,7 @@ export default function Home({ openSettings, settings }) {
         <div className="home-logo"><Icon name="cut" size={18} /> Cutline Studio</div>
         <button className={tab === 'recent' ? 'on' : ''} onClick={() => setTab('recent')}><Icon name="clock" /> Recent work</button>
         <button className={tab === 'scan' ? 'on' : ''} onClick={() => setTab('scan')}><Icon name="scan" /> Projects on this computer {scan?.items ? <span className="count-pill">{scan.items.length}</span> : null}</button>
+        <button className={tab === 'capcut' ? 'on' : ''} onClick={() => setTab('capcut')}><Icon name="video" /> CapCut projects</button>
         <div className="grow" />
         <button onClick={openSettings}><Icon name="settings" /> Settings</button>
       </aside>
@@ -66,9 +69,12 @@ export default function Home({ openSettings, settings }) {
         <div className="home-actions">
           <button className="primary big" onClick={() => newProject()}><Icon name="plus" /> New project</button>
           <button className="big" onClick={() => openProject()}>Open project…</button>
+          <button className="big" onClick={() => setTab('capcut')}>Import from CapCut</button>
           <button className="big" onClick={() => importPipeline()}>Import talking-head project…</button>
           <button className="big" onClick={() => openHyperframes()}>Open Hyperframes project…</button>
         </div>
+
+        {tab === 'capcut' && <CapCutDrafts when={when} />}
 
         {tab === 'recent' && (
           <section>
