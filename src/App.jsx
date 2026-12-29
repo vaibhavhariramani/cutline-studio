@@ -4,6 +4,7 @@ import * as TL from '@cutline/engine';
 import { save, newProject, openProject, importPipeline, importMedia, splitAtPlayhead, deleteSelection, rippleDeleteSelection, trimAtPlayhead, setProject, goHome, saveThumb, openHyperframes, copySelection, paste, duplicateClip, toggleMarker } from './actions.js';
 import { toggle, step, seek } from './playback.js';
 import { runTool } from './agentTools.js';
+import { pointAt, refTo } from './live.js';
 import Preview from './components/Preview.jsx';
 import Timeline from './components/Timeline.jsx';
 import Inspector from './components/Inspector.jsx';
@@ -13,18 +14,42 @@ import Home from './components/Home.jsx';
 import SendModal from './components/SendModal.jsx';
 import { applyTheme } from './lib/theme.js';
 import SilenceModal from './components/SilenceModal.jsx';
+import VersionsModal from './components/VersionsModal.jsx';
+import Icon, { IconButton } from './components/Icon.jsx';
 
 const api = window.cutline;
+
+// the widths of the panes, kept on this computer
+const SIZES = { lib: 270, insp: 290, chat: 340, tl: Math.round(window.innerHeight * 0.38) }, LIMITS = { lib: [220, 460], insp: [250, 460], chat: [280, 560], tl: [180, 640] };
+const loadSizes = () => { try { return { ...SIZES, ...JSON.parse(localStorage.getItem('cutline-panes') || '{}') }; } catch { return SIZES; } };
+function Splitter({ k, dir, sizes, setSizes, label }) {
+  const set = (v) => setSizes((s) => { const n = { ...s, [k]: Math.round(Math.max(LIMITS[k][0], Math.min(LIMITS[k][1], v))) }; try { localStorage.setItem('cutline-panes', JSON.stringify(n)); } catch { /* lasts until the window closes */ } return n; });
+  const down = (e) => {
+    const at = dir === 'y' ? e.clientY : e.clientX, from = sizes[k], el = e.currentTarget;
+    el.setPointerCapture(e.pointerId);
+    const move = (ev) => set(from + ((dir === 'y' ? ev.clientY : ev.clientX) - at) * (dir === 'x' ? 1 : -1));
+    const up = () => { el.removeEventListener('pointermove', move); el.removeEventListener('pointerup', up); el.removeEventListener('pointercancel', up); };
+    el.addEventListener('pointermove', move); el.addEventListener('pointerup', up); el.addEventListener('pointercancel', up);
+  };
+  const key = (e) => { const d = { ArrowLeft: dir === 'x' ? -16 : 16, ArrowRight: dir === 'x' ? 16 : -16, ArrowUp: 16, ArrowDown: -16 }[e.key]; if (d) { e.preventDefault(); e.stopPropagation(); set(sizes[k] + d); } };
+  return <div className={`splitter ${dir === 'y' ? 'h' : 'v'}`} role="separator" aria-orientation={dir === 'y' ? 'horizontal' : 'vertical'} aria-label={label} aria-valuenow={sizes[k]} tabIndex={0} onPointerDown={down} onKeyDown={key} onDoubleClick={() => set(SIZES[k])} />;
+}
+
+// Ctrl+K: ask about what is selected, or the marked stretch, or this moment
+function askSelection() {
+  const { project: p, selection, stretch } = editor.get(), c = p.clips.find((x) => x.id === selection);
+  pointAt(stretch ? refTo.stretch(stretch.a, stretch.b) : c ? refTo.clip(p, c) : refTo.moment(clock.get().t));
+}
 
 export default function App() {
   const project = editor.use((s) => s.project);
   const path = editor.use((s) => s.path);
   const dirty = editor.use((s) => s.dirty);
   const modal = editor.use((s) => s.modal);
-  const tab = editor.use((s) => s.rightTab);
+  const lib = editor.use((s) => s.libOpen), insp = editor.use((s) => s.inspOpen), chat = editor.use((s) => s.chatOpen);
+  const [sizes, setSizes] = useState(loadSizes);
   const busy = editor.use((s) => s.busy);
   const toastMsg = editor.use((s) => s.toast);
-  const past = editor.use((s) => s.past.length), future = editor.use((s) => s.future.length);
   const [settings, setSettings] = useState(null);
   const [booted, setBooted] = useState(false);
 
@@ -39,7 +64,6 @@ export default function App() {
     })();
   }, []);
   const onSettings = (s) => setSettings((old) => ({ ...old, ...s }));
-  const modelLabel = settings?.models?.[settings?.model]?.label;
 
   // ── messages from the main process ──
   useEffect(() => {
@@ -63,8 +87,8 @@ export default function App() {
       api.on('media:queue', (q) => editor.set({ proxyQueue: q.busy ? q : null })),
       api.on('busy', (b) => editor.set({ busy: b })),
       api.on('app:before-close', async () => { try { await saveThumb(); await save(); } finally { api.closeOk(); } }),
-      api.on('agent:tool-call', async ({ id, name, input }) => {
-        try { api.agent.toolResult(id, await runTool(name, input)); } catch (e) { api.agent.toolResult(id, null, String(e.message || e)); }
+      api.on('agent:tool-call', async ({ id, name, input, client }) => {
+        try { api.agent.toolResult(id, await runTool(name, input, client)); } catch (e) { api.agent.toolResult(id, null, String(e.message || e)); }
       }),
     ];
     return () => offs.forEach((f) => f());
@@ -76,7 +100,7 @@ export default function App() {
     const id = setTimeout(() => save().catch((e) => toast(`Could not save: ${e.message}`, 'error')), 1000);
     return () => clearTimeout(id);
   }, [project, dirty, path]);
-  useEffect(() => { document.title = project ? `${project.name}${dirty ? ' •' : ''} — Cutline Studio` : 'Cutline Studio'; }, [project?.name, dirty]);
+  useEffect(() => { document.title = project ? `${project.name}${dirty ? ' •' : ''} · Cutline Studio` : 'Cutline Studio'; }, [project?.name, dirty]);
 
   // ── keyboard ──
   useEffect(() => {
@@ -85,7 +109,10 @@ export default function App() {
       const tag = e.target.tagName;
       if (tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT') return;
       const k = e.key, ctrl = e.ctrlKey || e.metaKey;
-      if (k === ' ') { e.preventDefault(); toggle(); }
+      if (k === ' ' && tag === 'BUTTON') return; // the focused button is pressed
+      if (k === 'Escape' && (editor.get().marking || editor.get().stretch)) editor.set({ marking: false, stretch: null });
+      else if (ctrl && k.toLowerCase() === 'k') { e.preventDefault(); askSelection(); }
+      else if (k === ' ') { e.preventDefault(); toggle(); }
       else if (ctrl && k.toLowerCase() === 'z') { e.preventDefault(); e.shiftKey ? redo() : undo(); }
       else if (ctrl && k.toLowerCase() === 'y') { e.preventDefault(); redo(); }
       // words marked in the chat are copied as words
@@ -119,10 +146,11 @@ export default function App() {
 
   const modals = (
     <>
-      {modal?.type === 'settings' && <SettingsModal settings={settings} onChange={onSettings} close={() => editor.set({ modal: null })} />}
+      {modal?.type === 'settings' && <SettingsModal focus={modal.at} settings={settings} onChange={onSettings} close={() => editor.set({ modal: null })} />}
       {modal?.type === 'export' && project && <ExportModal close={() => editor.set({ modal: null })} />}
       {modal?.type === 'send' && project && <SendModal target={modal.target} close={() => editor.set({ modal: null })} />}
       {modal?.type === 'silence' && project && <SilenceModal close={() => editor.set({ modal: null })} />}
+      {modal?.type === 'versions' && project && <VersionsModal close={() => editor.set({ modal: null })} />}
       {modal?.type === 'report' && <ReportModal report={modal.report} close={() => editor.set({ modal: null })} />}
       {modal?.type === 'shortcuts' && <ShortcutsModal close={() => editor.set({ modal: null })} />}
       {busy && <div className="modal-bg"><div className="modal small-modal"><div className="spinner" /> {busy.text}</div></div>}
@@ -130,38 +158,41 @@ export default function App() {
     </>
   );
   if (!booted) return <div className="boot">Cutline Studio</div>;
-  if (!project) return <><Home openSettings={() => editor.set({ modal: { type: 'settings' } })} />{modals}</>;
+  if (!project) return <><Home settings={settings} openSettings={() => editor.set({ modal: { type: 'settings' } })} />{modals}</>;
 
+  const flip = (k) => editor.set({ [k]: !editor.get()[k] });
   return (
-    <div className="app">
-      <header className="topbar">
-        <button className="home-btn" onClick={goHome} title="Home: recent work and projects on this computer (Ctrl+H)">⌂ Home</button>
-        <span className="logo">✂ Cutline</span>
-        <input className="pname" value={project.name} onChange={(e) => quiet({ ...project, name: e.target.value })} onKeyDown={(e) => e.stopPropagation()} title={path} />
-        <span className="dim small">{dirty ? 'Saving…' : 'Saved'}</span>
-        {settings?.demo && <a className="demo-tag" href="https://github.com/vaibhavhariramani/cutline-studio/releases" target="_blank" rel="noreferrer">Browser demo: your files stay in this tab. Get the desktop app to export</a>}
+    <div className={`app${api.menu ? ' own-bar' : ''}`} style={{ '--w-lib': `${sizes.lib}px`, '--w-insp': `${sizes.insp}px`, '--w-chat': `${sizes.chat}px`, '--h-tl': `${sizes.tl}px` }}>
+      <header className="titlebar">
+        <IconButton icon="home" title="Home: recent work and projects on this computer (Ctrl+H)" onClick={goHome} />
+        {api.menu && <IconButton icon="menu" title="Menu" onClick={(e) => { const r = e.currentTarget.getBoundingClientRect(); api.menu(r.left, r.bottom + 2); }} />}
+        <IconButton icon="panelleft" title="Library" on={lib} onClick={() => flip('libOpen')} />
+        {settings?.demo && <a className="demo-tag" href="https://github.com/vaibhavhariramani/cutline-studio/releases" target="_blank" rel="noreferrer">Browser demo. Get the desktop app to export</a>}
         <span className="grow" />
-        <button onClick={() => undo()} disabled={!past} title="Undo (Ctrl+Z)">↶</button>
-        <button onClick={() => redo()} disabled={!future} title="Redo (Ctrl+Shift+Z)">↷</button>
-        <span className="sep" />
-        <button onClick={() => importMedia()}>Import media</button>
-        <button onClick={() => editor.set({ modal: { type: 'settings' } })} title="Settings and API key">⚙</button>
-        <button onClick={() => editor.set({ modal: { type: 'send', target: 'capcut' } })} title="Carry on editing in CapCut or DaVinci Resolve">Send to…</button>
-        <button className="primary" onClick={() => editor.set({ modal: { type: 'export' } })}>Export</button>
+        <input className="pname" aria-label="Project name" size={Math.max(8, Math.min(40, project.name.length + 1))} value={project.name} onChange={(e) => quiet({ ...project, name: e.target.value })} onKeyDown={(e) => e.stopPropagation()} title={path} />
+        <span className={`saved${dirty ? ' busy' : ''}`} title={dirty ? 'Saving' : 'Saved on this computer'} />
+        <span className="grow" />
+        <IconButton icon="history" title="Versions: save one, or go back" onClick={() => editor.set({ modal: { type: 'versions' } })} />
+        <IconButton icon="panelright" title="Inspector" on={insp} onClick={() => flip('inspOpen')} />
+        <IconButton icon="chat" title="Assistant" on={chat} onClick={() => flip('chatOpen')} />
+        <IconButton icon="settings" title="Settings" onClick={() => editor.set({ modal: { type: 'settings' } })} />
+        <button className="bar-btn" onClick={() => editor.set({ modal: { type: 'send', target: 'capcut' } })} title="Carry on editing in CapCut or DaVinci Resolve"><Icon name="share" size={15} /> Send to</button>
+        <button className="bar-btn primary" onClick={() => editor.set({ modal: { type: 'export' } })}>Export</button>
       </header>
-      <div className="main">
-        <aside className="left"><MediaBin /></aside>
-        <section className="center"><Preview /></section>
-        <aside className="right">
-          <div className="tabs">
-            <button className={tab === 'inspector' ? 'on' : ''} onClick={() => editor.set({ rightTab: 'inspector' })}>Inspector</button>
-            <button className={tab === 'chat' ? 'on' : ''} onClick={() => editor.set({ rightTab: 'chat' })}>✦ Assistant</button>
+      <div className="desk">
+        <div className="stage-side">
+          <div className="upper">
+            {lib && <><aside className="left" aria-label="Library"><MediaBin /></aside><Splitter k="lib" dir="x" label="Library width" sizes={sizes} setSizes={setSizes} /></>}
+            <section className="center" aria-label="Viewer"><Preview /></section>
+            {insp && <><Splitter k="insp" dir="-x" label="Inspector width" sizes={sizes} setSizes={setSizes} /><aside className="right" aria-label="Inspector"><Inspector /></aside></>}
           </div>
-          <div className="right-body" style={{ display: tab === 'inspector' ? 'block' : 'none' }}><Inspector /></div>
-          <div className="right-body" style={{ display: tab === 'chat' ? 'flex' : 'none' }}><ChatPanel settings={{ ...settings, modelLabel }} openSettings={() => editor.set({ modal: { type: 'settings' } })} /></div>
-        </aside>
+          <Splitter k="tl" dir="y" label="Timeline height" sizes={sizes} setSizes={setSizes} />
+          <Timeline />
+        </div>
+        {chat && <Splitter k="chat" dir="-x" label="Assistant width" sizes={sizes} setSizes={setSizes} />}
+        {/* stays mounted when hidden, so a reply that is under way is not lost */}
+        <div className="chat-side" hidden={!chat}><ChatPanel settings={settings} onSettings={onSettings} openSettings={() => editor.set({ modal: { type: 'settings' } })} /></div>
       </div>
-      <Timeline />
       {modals}
     </div>
   );

@@ -5,3 +5,5 @@ export * from './edits';
 export * from './effects.js';
 export * from './captions';
 export * from './migrate';
+export * from './collab';
+export * from './motion';

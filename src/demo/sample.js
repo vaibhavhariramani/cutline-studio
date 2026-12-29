@@ -18,7 +18,7 @@ export function sampleProject(url) {
   });
   const shot = (id, name, start, length, o) => clip(id, 'v_main', 'video', start, length, { mediaId: `m_${name}`, in: 0.4, out: 0.4 + length, label: name[0].toUpperCase() + name.slice(1), ...o });
   const text = (id, content, preset, start, length, y, style = {}) => clip(id, 't_1', 'text', start, length, {
-    volume: 0, fadeIn: 0.3, fadeOut: 0.3, transform: { x: 0, y, scale: 1, rotation: 0 }, label: content.replace(/\*/g, ''), text: { ...TL.textDefaults(preset), font: 'Poppins, Segoe UI', content, ...style },
+    volume: 0, fadeIn: 0.3, fadeOut: 0.3, transform: { x: 0, y, scale: 1, rotation: 0 }, label: content.replace(/\*/g, '').replace(/\s+/g, ' '), text: { ...TL.textDefaults(preset), font: 'Poppins, Segoe UI', content, ...style },
   });
   p.clips = [
     shot('c_lake', 'lake', 0, 6.6, { keyframes: { scale: [{ t: 0, v: 1, ease: 'ease' }, { t: 6.6, v: 1.12, ease: 'linear' }] } }),

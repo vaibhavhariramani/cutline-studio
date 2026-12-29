@@ -1,6 +1,6 @@
 // The editor in a web page: stands in for electron/preload.cjs so the same interface runs in a browser.
-// Files stay in this tab. What needs the desktop app (export, the assistant, speech recognition, sending to
-// other editors) says so. Built with `npm run build:demo`.
+// Files stay in this tab. What needs the desktop app (export, the full assistant, speech recognition,
+// motion graphics, sending to other editors) says so. Built with `npm run build:demo`.
 import { findBeats, RATE } from '../../electron/beats.cjs';
 import { sampleProject } from './sample.js';
 
@@ -69,10 +69,67 @@ async function entry(file) {
   return { id, name: file.name, path, proxy: path, kind, duration: v.duration, width: v.videoWidth, height: v.videoHeight, fps: 30, hasAudio };
 }
 
+// ── a scripted assistant: a few requests, carried out with the editor's real tools, so the way of working can be
+// tried without an account. Anything else gets an honest answer.
+const waiting = new Map();
+let stopped = false;
+const say = (delta) => send('agent:event', { type: 'text', delta });
+const wait = (ms) => new Promise((r) => setTimeout(r, ms));
+async function tool(name, input = {}) {
+  if (stopped) throw new Error('Stopped.');
+  send('agent:event', { type: 'tool', name, input });
+  await wait(500);
+  const id = ++ids;
+  return new Promise((resolve, reject) => { waiting.set(id, { resolve, reject }); send('agent:tool-call', { id, name, input }); });
+}
+const SCRIPT = [
+  [/pause|silence|gap/i, async () => { const r = await tool('remove_silences', { min_silence: 0.35 }); say(r.removed ? `I cut ${r.removed} pauses, ${r.seconds.toFixed(1)} seconds in all. The captions and the pictures moved with the voice, and the music plays on.` : 'I found no pauses left to cut.'); }],
+  [/zoom/i, async (text) => {
+    const word = /["“']([^"”']+)["”']/.exec(text)?.[1] || 'lighthouse', p = await tool('get_project'), found = await tool('search_text', { query: word }), hit = found.matches.find((m) => m.track === 'cap') || found.matches[0];
+    if (!hit) { say(`Nobody says "${word}" in this film.`); return; }
+    await tool('punch_in', { start: hit.start, end: Math.min(p.duration, hit.end + 1.2), scale: 1.18, focus_y: 0.45, ease: 'smooth' });
+    say(`The picture now eases in to 118% when "${word}" is said, at ${hit.start.toFixed(1)} s, and back out after.`);
+  }],
+  [/title|text/i, async () => {
+    const p = await tool('get_project'), start = Math.max(0, p.duration - 3.4);
+    const r = await tool('list_clips', { kind: 'text', from: start });
+    if (r.clips.length) await tool('delete_clips', { clip_ids: r.clips.map((c) => c.id) });
+    const t = await tool('add_text', { text: 'See you *out there*', start, duration: 3, preset: 'title', y: -90, size: 96, accent: '#5fd0d6' });
+    say(`There is a new end title at ${t.added.start.toFixed(1)} s. Double-check the words: you can retype them in the Inspector.`);
+  }],
+  [/beat|music/i, async () => { const l = await tool('list_clips', { kind: 'audio' }), song = l.clips.find((c) => /song|music/i.test(c.media)); const r = await tool('find_beats', { clip_id: song.id }); say(`I marked ${r.beats} beats at about ${Math.round(r.bpm)} beats a minute. Clips snap to the marks when you move or trim them.`); }],
+];
+const agent = {
+  send: async (history, text) => {
+    stopped = false;
+    const step = SCRIPT.find(([re]) => re.test(text.split('\n\nPointing at:')[0]));
+    await wait(400);
+    if (step) await step[1](text); else say('I am a short script in this browser demo, so I only know a few requests: cut the pauses, zoom in on a word, add an end title, mark the beats. In the desktop app the assistant takes any request.');
+    return history;
+  },
+  stop: async () => { stopped = true; },
+  toolResult: (id, r, error) => { const w = waiting.get(id); waiting.delete(id); if (error) w?.reject(new Error(error)); else w?.resolve(r); },
+};
+const versions = new Map();
+// the app's own fonts as text, for a preview frame that can load nothing itself
+const fontText = new Map();
+async function motionFonts(html) {
+  const out = [];
+  for (const sheet of document.styleSheets) for (const r of sheet.cssRules) {
+    if (!(r instanceof CSSFontFaceRule)) continue;
+    const family = r.style.getPropertyValue('font-family').replace(/["']/g, ''), src = /url\("?([^")]+\.woff2)"?\)/.exec(r.cssText)?.[1];
+    if (!src || !html.toLowerCase().includes(family.toLowerCase()) || !/latin-\d/.test(src)) continue;
+    const at = new URL(src, sheet.href || location.href).href;
+    if (!fontText.has(at)) fontText.set(at, await fetch(at).then((x) => x.blob()).then((b) => new Promise((ok) => { const f = new FileReader(); f.onload = () => ok(f.result); f.readAsDataURL(b); })));
+    out.push(`@font-face{font-family:"${family}";font-weight:${r.style.getPropertyValue('font-weight')};font-style:${r.style.getPropertyValue('font-style') || 'normal'};src:url(${fontText.get(at)}) format("woff2")}`);
+  }
+  return out.join('');
+}
+
 window.cutline = {
   info: async () => ({ version: 'demo', demo: true, platform: 'web', models: { demo: { label: 'Desktop app only' } } }),
   closeOk() {},
-  settings: { get: async () => ({ model: 'demo', effort: 'medium', hasKey: false }), set: async () => ({}), setKey: async () => desktopOnly('The assistant works') },
+  settings: { get: async () => ({ model: 'demo', effort: 'medium', hasKey: true }), set: async () => ({}), setKey: async () => desktopOnly('The assistant works') },
   project: {
     last: async () => ({ path: SAMPLE, project: structuredClone(saved.get(SAMPLE)) }),
     open: async (p) => { const project = saved.get(p || SAMPLE); return { path: p || SAMPLE, project: structuredClone(project) }; },
@@ -126,6 +183,14 @@ window.cutline = {
   exporter: { choose: async () => desktopOnly('Videos are exported'), start: async () => {}, cancel: async () => {} },
   scan: { last: async () => null, start: async () => desktopOnly('The scan works'), cancel: async () => {} },
   shell: { reveal: async () => {}, open: async () => {} },
-  agent: { send: async () => desktopOnly('The assistant works'), stop: async () => {}, toolResult() {} },
+  agent,
+  agents: { get: async () => ({ on: false }), set: async () => desktopOnly('Other agents connect') },
+  versions: {
+    list: async (p) => (versions.get(p) || []).map(({ project, ...v }) => v),
+    save: async (p, project, { name, auto = false }) => { const v = { id: `v${++ids}`, at: Date.now(), auto, name, clips: project.clips.length, project: structuredClone(project) }; versions.set(p, [v, ...(versions.get(p) || [])]); return v; },
+    read: async (p, id) => structuredClone(versions.get(p).find((v) => v.id === id).project),
+    remove: async (p, id) => { versions.set(p, versions.get(p).filter((v) => v.id !== id)); },
+  },
+  motion: { render: async () => desktopOnly('Motion graphics are drawn'), fonts: motionFonts },
   on,
 };

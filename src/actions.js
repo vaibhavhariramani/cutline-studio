@@ -6,6 +6,8 @@ import { pause } from './playback.js';
 import { snapshot } from './components/Preview.jsx';
 import { newEffect, effectLabel, transitionById, toCube, colourKey, pictureFx, WHIP_SIGMA } from '@cutline/engine';
 import { lutTable } from './lib/luts.js';
+import { convertScript, parseTranscriptJson, applyAutoEmojis } from '@captioner/core';
+import { motionTemplate } from './lib/motionTemplates.js';
 
 const api = window.cutline;
 export const P = () => editor.get().project;
@@ -30,7 +32,7 @@ export function setProject({ path, project: raw }, report) {
   editor.set({ project, path, past: [], future: [], selection: null, dirty: false, modal: null });
   const need = project.media.filter((m) => !m.missing && !m.proxy);
   if (need.length) api.media.makeProxies(path, need);
-  editor.set({ thumbs: {}, strips: {}, viewer: null });
+  editor.set({ thumbs: {}, strips: {}, viewer: null, refs: [], flash: null, stretch: null });
   api.media.thumbs(path, project.media.filter((m) => !m.missing));
   const missing = project.media.filter((m) => m.missing);
   if (missing.length) toast(`${missing.length} media file(s) are missing: ${missing.slice(0, 3).map((m) => m.name).join(', ')}`, 'error');
@@ -61,13 +63,15 @@ export async function goHome() {
   editor.set({ project: null, path: null, past: [], future: [], selection: null, dirty: false, modal: null });
 }
 
-export async function newProject() {
+export async function newProject(ask) {
   const path = await api.project.choosePath('Untitled');
-  if (!path) return;
+  if (!path) return false;
   const name = path.split(/[\\/]/).pop().replace(/\.cutline$/, '');
   const project = TL.newProject({ name });
   await api.project.save(path, project);
   setProject({ path, project });
+  if (typeof ask === 'string') editor.set({ ask, chatOpen: true });
+  return true;
 }
 export async function openProject(p) {
   try { const r = await api.project.open(p); if (r) setProject(r); } catch (e) { toast(e.message, 'error'); }
@@ -137,7 +141,7 @@ export function addTextClip({ text = 'Your text', start = clock.get().t, duratio
   const clip = {
     id: TL.uid('c'), trackId: r.trackId, kind: 'text', start: s, in: 0, out: duration, speed: 1, volume: 0, opacity: 1,
     transform: { x: x ?? (pr.x || 0) * W, y: y ?? (pr.y || 0) * H, scale: 1, rotation: 0 }, keyframes: {}, fadeIn, fadeOut,
-    text: { ...TL.textDefaults(preset), ...style, content: text }, label: text.replace(/\*/g, '').slice(0, 40),
+    text: { ...TL.textDefaults(preset), ...style, content: text }, label: text.replace(/\*/g, '').replace(/\s+/g, ' ').slice(0, 40),
   };
   commit({ ...p, clips: [...p.clips, clip] }, { select: clip.id });
   return clip;
@@ -250,12 +254,14 @@ export async function freezeFrame(clipId, time, duration = 2) {
 }
 
 // ── silence ──
+// a guess from the names people give things, used only when nobody has said which clips hold speech
+const isMusic = (p, c) => c.kind === 'audio' && /music|song|bgm|beat|sfx|soundtrack|score/i.test(`${c.label} ${TL.mediaOf(p, c.mediaId)?.name} ${TL.trackOf(p, c.trackId)?.name}`);
 // The silent parts of clips, as stretches of the timeline to cut. With no ids: the selected clip, or else every
 // clip with sound on the lowest unlocked video track that has any.
 export async function findSilences({ clipIds, threshold = -35, min = 0.5, pad = 0.12 } = {}) {
   const p = P(), path = editor.get().path;
   const sounds = (c) => { const m = TL.mediaOf(p, c.mediaId); return Boolean(m && !m.missing && (m.kind === 'audio' || m.hasAudio) && (c.volume ?? 1) > 0 && !TL.trackOf(p, c.trackId)?.locked); };
-  const main = p.tracks.find((t) => t.kind === 'video' && p.clips.some((c) => c.trackId === t.id && sounds(c)));
+  const main = p.tracks.find((t) => t.kind === 'video' && p.clips.some((c) => c.trackId === t.id && sounds(c))) || p.tracks.find((t) => t.kind === 'audio' && p.clips.some((c) => c.trackId === t.id && sounds(c) && !isMusic(p, c)));
   const clips = clipIds ? p.clips.filter((c) => clipIds.includes(c.id) && sounds(c)) : selected() ? [selected()].filter(sounds) : p.clips.filter((c) => c.trackId === main?.id && sounds(c));
   if (!clips.length) throw new Error('Choose a clip that has sound (not muted, and not on a locked track).');
   const ranges = [];
@@ -400,4 +406,142 @@ export function applyLibraryItem(item, { clipId, start, asLayer, trackId } = {})
   const type = item.kind === 'effect' ? item.id : item.kind;
   const params = item.kind === 'filter' ? { preset: item.id } : item.kind === 'lut' ? { lut: item.id } : undefined;
   return addEffect(type, { clipIds: clipId ? [clipId] : undefined, params, asLayer: asLayer || (!clipId && start != null), start, trackId });
+}
+
+// ── captions ──
+// clips whose sound can be listened to: video with sound, or audio
+export function soundClips(p, onlyId) {
+  return p.clips.filter((c) => {
+    if (onlyId && c.id !== onlyId) return false;
+    const m = c.mediaId && TL.mediaOf(p, c.mediaId), tr = TL.trackOf(p, c.trackId);
+    return m && !m.missing && (m.kind === 'audio' || m.hasAudio) && tr && !tr.muted && (c.kind === 'video' || c.kind === 'audio');
+  }).sort((a, b) => a.start - b.start);
+}
+export const speechClips = (p) => soundClips(p).filter((c) => (c.volume ?? 1) > 0 && !isMusic(p, c));
+export async function speechReady() { const e = await api.captions.engines(); return Boolean((e.whisperCpp.bin && e.whisperCpp.models.length) || e.fasterWhisper.ready); }
+// listens to clips on this computer and adds one caption clip with every word at its time
+export async function captionClips({ clips, language = null, script = 'auto', presetId = TL.DEFAULT_CAPTION_PRESET, emojis = false, onClip } = {}) {
+  const p0 = P(), path = editor.get().path, targets = clips || speechClips(p0);
+  if (!targets.length) throw new Error('Put a video or audio clip with speech on the timeline first.');
+  const all = [];
+  let provider = null;
+  for (const [i, c] of targets.entries()) {
+    // only the part of the file the clip uses, with a little margin
+    const start = Math.max(0, c.in - 0.3), duration = c.out - c.in + 0.6;
+    const raw = await api.captions.transcribe(TL.mediaOf(p0, c.mediaId).path, { language: language || undefined, script, start, duration });
+    let tr = parseTranscriptJson(raw, language || 'en');
+    if (script === 'roman') tr = convertScript(tr, 'roman');
+    language = language || tr.language; provider = raw.provider || provider;
+    all.push(...TL.wordsOnTimeline(tr.words, c));
+    onClip?.(i + 1, targets.length);
+  }
+  if (!all.length) throw new Error('No speech was found in that sound.');
+  if (editor.get().path !== path) throw new Error('The project was closed.');
+  // the words sit where the clips were; if those have moved meanwhile they would be in the wrong place
+  if (targets.some((c) => P().clips.find((x) => x.id === c.id) !== c && !sameTime(P().clips.find((x) => x.id === c.id), c))) throw new Error('The clips moved while listening; try again.');
+  all.sort((a, b) => a.start - b.start);
+  const ids = [...new Set(targets.map((c) => c.mediaId))];
+  const r = TL.addCaptionClip(P(), all, { presetId, language: language || 'en', provider, sourceMediaId: ids.length === 1 ? ids[0] : undefined, sourceMediaIds: ids });
+  commit(emojis ? TL.editCaption(r.project, r.clip.id, applyAutoEmojis) : r.project, { select: r.clip.id });
+  return { clip: P().clips.find((c) => c.id === r.clip.id), words: all.length };
+}
+const sameTime = (a, b) => a && a.start === b.start && a.in === b.in && a.out === b.out && a.speed === b.speed;
+
+// ── cutting by time and by words ──
+export function cutTimes(ranges) {
+  const p = P(), end = TL.projectDuration(p), fps = p.settings.fps;
+  const list = TL.mergeRanges(ranges.map((r) => ({ start: TL.snap(Math.max(0, r.start), fps), end: TL.snap(Math.min(end, r.end), fps) })).filter((r) => r.end - r.start > 0.5 / fps));
+  if (!list.length) throw new Error('Nothing to cut there.');
+  const t = clock.get().t, next = TL.cutSpeech(p, list);
+  commit(next, { select: null });
+  clock.set({ t: TL.snap(TL.timeAfterCuts(list, t), fps) });
+  return { cuts: list.length, seconds: list.reduce((s, r) => s + r.end - r.start, 0) };
+}
+// the one-click rough cut: pauses out, then captions
+export async function roughCut({ language = null, script = 'auto', presetId, onStep } = {}) {
+  editor.set({ selection: null });
+  const did = [];
+  onStep?.('Finding the pauses');
+  const f = await findSilences({});
+  if (f.ranges.length) { cutSilences(f); did.push(`${f.ranges.length} pause${f.ranges.length === 1 ? '' : 's'} cut (${f.seconds.toFixed(1)} s)`); } else did.push('no long pauses found');
+  if (P().clips.some((c) => c.kind === 'caption')) did.push('the captions you had moved with the cuts');
+  else if (await speechReady()) {
+    onStep?.('Listening to the words');
+    const r = await captionClips({ language, script, presetId });
+    did.push(`${r.words} words captioned`);
+  } else did.push('no captions yet: install the free speech engine in Captions first');
+  return did.join(', ');
+}
+
+// ── motion graphics: a web page drawn to a clip with a transparent background ──
+const proxyOf = (id) => new Promise((resolve) => {
+  const done = (p) => { clearTimeout(timer); off(); resolve(p); };
+  const off = api.on('media:proxy', (m) => { if (m.id === id) done(m.proxy); });
+  const timer = setTimeout(() => done(null), 120000);
+});
+async function drawMotion(name, motion) {
+  const path = editor.get().path;
+  const { media, problems } = await api.motion.render(path, { ...motion, html: TL.fillMotion(motion.html, motion.values), name });
+  const ready = proxyOf(media.id); // the preview plays a copy; wait for it so the picture never goes blank
+  api.media.makeProxies(path, [media]);
+  const proxy = await ready;
+  if (editor.get().path !== path) throw new Error('The project was closed.');
+  api.media.thumbs(path, [media]);
+  return { media: { ...media, name, motion, ...(proxy ? { proxy } : {}) }, problems };
+}
+const cleanValues = (html, values = {}) => {
+  const known = TL.motionFields(html).map((x) => x.name), extra = Object.keys(values).filter((k) => !known.includes(k));
+  if (extra.length) throw new Error(`There is no field called ${extra.join(', ')}. The fields are: ${known.join(', ') || 'none'}.`);
+  return values;
+};
+export async function makeMotion({ name, template, html, values, start = clock.get().t, duration, trackId }) {
+  const t = template ? motionTemplate(template) : null;
+  if (template && !t) throw new Error(`There is no template called "${template}".`);
+  const page = html || t?.html;
+  if (!page) throw new Error('Give a template or a page.');
+  const { width, height, fps } = P().settings;
+  const { media, problems } = await drawMotion(name || t.name, { html: page, values: cleanValues(page, values), width, height, fps, duration: duration || t?.duration || 4 });
+  const p = P(), s = TL.snap(Math.max(0, start), fps), r = TL.freeTrack(...trackOnTop(p, s, s + media.duration, trackId));
+  const clip = { id: TL.uid('c'), trackId: r.trackId, kind: 'video', mediaId: media.id, start: s, in: 0, out: media.duration, speed: 1, volume: 1, opacity: 1, transform: { x: 0, y: 0, scale: 1, rotation: 0 }, keyframes: {}, fadeIn: 0, fadeOut: 0, label: media.name };
+  commit({ ...r.project, media: [...r.project.media, media], clips: [...r.project.clips, clip] }, { select: clip.id });
+  return { clip, problems };
+}
+// graphics go over the picture: a free video track above every one in use there, or a new one
+function trackOnTop(p, a, b, trackId) {
+  const vids = p.tracks.filter((t) => t.kind === 'video'), top = vids.findLastIndex((t) => TL.overlaps(p, t.id, a, b));
+  const id = trackId || vids.slice(top + 1).find((t) => !t.locked)?.id;
+  if (id) return [p, 'video', a, b, id];
+  const track = { id: TL.uid('v'), kind: 'video', name: `${TL.TRACK_NAME.video} ${vids.length + 1}` };
+  return [{ ...p, tracks: TL.insertTrack(p.tracks, track) }, 'video', a, b, track.id];
+}
+export async function editMotion(clipId, { html, values, duration } = {}) {
+  const c0 = P().clips.find((c) => c.id === clipId), m0 = c0 && TL.mediaOf(P(), c0.mediaId);
+  if (!m0?.motion) throw new Error('That clip is not a motion graphic.');
+  const page = html || m0.motion.html, known = new Set(TL.motionFields(page).map((f) => f.name));
+  const kept = Object.fromEntries(Object.entries(m0.motion.values || {}).filter(([k]) => known.has(k)));
+  const { media, problems } = await drawMotion(m0.name, { ...m0.motion, html: page, values: { ...kept, ...cleanValues(page, values) }, duration: duration || m0.motion.duration });
+  const p = P(), c = p.clips.find((x) => x.id === clipId);
+  if (!c) throw new Error('That clip was removed while it was being drawn.');
+  const whole = Math.abs(c.in) < 0.05 && Math.abs(c.out - m0.duration) < 0.05;
+  const room = Math.min(Infinity, ...p.clips.filter((x) => x.trackId === c.trackId && x.start >= TL.clipEnd(c) - 1e-3).map((x) => (x.start - c.start) * (c.speed || 1) + c.in));
+  const out = Math.min(whole ? media.duration : Math.min(c.out, media.duration), room);
+  const next = TL.updateClip({ ...p, media: [...p.media, media] }, clipId, { mediaId: media.id, out, in: Math.min(c.in, Math.max(0, out - 0.1)) });
+  commit({ ...next, media: next.media.filter((m) => m.id !== m0.id || next.clips.some((x) => x.mediaId === m0.id)) });
+  return { clip: P().clips.find((x) => x.id === clipId), problems };
+}
+
+// ── versions ──
+export async function saveVersion(name, auto = false) {
+  const s = editor.get();
+  if (!s.project || !s.path) return null;
+  return api.versions.save(s.path, s.project, { name, auto });
+}
+// brings an earlier edit back as one change, so undo returns to where you were
+export async function restoreVersion(id) {
+  const path = editor.get().path, v = TL.migrate(await api.versions.read(path, id));
+  if (editor.get().path !== path) return;
+  const now = P(), have = new Map(now.media.map((m) => [m.id, m]));
+  pause();
+  commit({ ...now, settings: v.settings, tracks: v.tracks, clips: v.clips, markers: v.markers, luts: v.luts, media: [...v.media.map((m) => have.get(m.id) || m), ...now.media.filter((m) => !v.media.some((x) => x.id === m.id))] }, { select: null });
+  clock.set({ t: Math.min(clock.get().t, TL.projectDuration(P())) });
 }

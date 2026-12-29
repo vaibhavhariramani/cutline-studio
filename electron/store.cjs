@@ -34,6 +34,16 @@ function getApiKey() {
   if (!enc) return process.env.ANTHROPIC_API_KEY || null;
   try { return safeStorage.decryptString(Buffer.from(enc, 'base64')); } catch { return null; }
 }
+// the secret other agents use to connect; made once, kept like the API key
+function agentToken(make) {
+  const enc = read().agentToken;
+  if (enc) try { return safeStorage.decryptString(Buffer.from(enc, 'base64')); } catch { /* made on another account: make a new one */ }
+  if (!make) return null;
+  if (!safeStorage.isEncryptionAvailable()) throw new Error('This system cannot encrypt the secret, so other agents cannot be connected.');
+  const token = make();
+  write({ agentToken: safeStorage.encryptString(token).toString('base64') });
+  return token;
+}
 function addRecent(p) {
   const recent = [p, ...read().recent.filter((x) => x !== p)].slice(0, 12);
   return write({ recent, lastProject: p });
@@ -41,4 +51,4 @@ function addRecent(p) {
 // what the editor may see (never the key itself)
 const publicSettings = () => { const s = read(); return { model: s.model, effort: s.effort, recent: s.recent, hasKey: Boolean(getApiKey()), keyFromEnv: !s.apiKey && Boolean(process.env.ANTHROPIC_API_KEY) }; };
 
-module.exports = { read, write, setApiKey, getApiKey, addRecent, publicSettings };
+module.exports = { read, write, setApiKey, getApiKey, addRecent, publicSettings, agentToken };

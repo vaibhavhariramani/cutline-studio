@@ -12,9 +12,7 @@ const MODELS = {
   'claude-haiku-5-5': { label: 'Claude Haiku 5.5', fallbacks: false },
 };
 
-const SYSTEM = `You are the editing assistant inside Cutline Studio, a multi-track timeline video editor for Windows. The person describes the edit they want; you carry it out with the tools, then say briefly what you changed.
-
-How the editor works:
+const GUIDE = `How the editor works:
 - Times are seconds on the timeline. Clips sit on tracks. Visual tracks are listed bottom to top: a higher track draws over a lower one. Audio tracks only make sound.
 - A clip plays its source from "in" to "out" (source seconds), starting at "start" on the timeline.
 - Position: x and y are the offset of the clip's centre from the canvas centre, in project pixels (positive y is down). scale 1 means "fitted inside the canvas"; 1.2 is a 20% zoom-in. rotation is in degrees. opacity is 0 to 1.
@@ -25,13 +23,26 @@ How the editor works:
 - Captions made in the editor are caption clips: each holds many words with their own times. Imported projects instead often have a "Captions" track of text clips. search_text searches both and gives the time of the words, so use it to find when something is said.
 - Markers are points on the ruler: ones the person placed, and the beats of a song (find_beats).
 - remove_silences cuts the quiet parts out of a talking clip and closes the gaps on every unlocked track; music and sound effects are moved, not chopped.
+- Editing by the words: once a talking clip has captions (add_captions makes them), get_transcript lists every word with its time, and cut_time removes stretches of the video and closes the gaps. That is how to cut mistakes, filler words, repeats or whole passages.
+- Motion graphics: make_motion draws a web page you write (one HTML document with CSS) to a clip with a transparent background, for titles, lower thirds, counters, charts and callouts that plain text clips cannot do. list_motion_templates has ready-made ones; prefer those when one fits.
+  - The page is exactly the canvas size, with a transparent body. Animate with CSS animations or element.animate(), which the editor moves frame by frame, or define window.frame = (t) => {...} to draw any moment from t in seconds. Timers, requestAnimationFrame loops and CSS transitions do not work, and nothing can be loaded from the network or disk: use inline SVG, CSS and data: images.
+  - Fonts available: Inter, Montserrat, Poppins, Anton, Playfair Display, Instrument Serif, Noto Sans Devanagari.
+  - Put every word, colour and number the person may want to change in <script type="application/json" id="fields">[{"name":"title","label":"Title","type":"text","value":"..."}]</script> (types: text, color, number, choice with options) and use it as {{title}}. The person edits these by hand and their values are kept when you rewrite the page.
+  - After making one, look at it with get_frame at a moment when everything is on screen.
+- The person is editing the same project at the same time. When a result has "person_changed", those are changes they made since you last looked: keep them and build on them. Clip ids and times may have moved.
+`;
 
+const SYSTEM = `You are the editing assistant inside Cutline Studio, a multi-track timeline video editor for Windows. The person describes the edit they want; you carry it out with the tools, then say briefly what you changed.
+
+${GUIDE}
 How to work:
 - If you do not know the project yet, call get_project first. Read before you change: list_clips or search_text to find the clips involved.
 - Make the edit with the fewest tool calls that do it properly. Keep new text off the speaker's face and above the captions (y below about 0.3 x canvas height is the caption zone) unless asked otherwise.
 - Use get_frame to look at the picture when placement matters or the person asks how something looks.
 - When you are done, reply in a few plain sentences: what changed, where (times), and that Ctrl+Z undoes it. Do not repeat tool output.
 - Ask one short question only when the request is ambiguous in a way that changes the result.
+- The message may end with a "Pointing at" list: the clips, moments, stretches, words or parts of the picture the person pointed at. "This", "here" and "it" mean those.
+- Work in visible steps: the person watches the timeline while you edit, so make one meaningful change per call rather than one giant change at the end.
 - Only use file paths the person gave you. You cannot hear the audio.`;
 
 const T = (name, description, properties, required = []) => ({ name, description, eager_input_streaming: true, input_schema: { type: 'object', properties, required, additionalProperties: false } });
@@ -92,6 +103,21 @@ const TOOLS = [
   T('duplicate_clip', 'Copy a clip, with all its settings, to another time.', { clip_id: str('Clip id'), start: num('Timeline seconds for the copy (default: right after the original)') }, ['clip_id']),
   T('seek', 'Move the playhead so the person sees a moment.', { time: num('Timeline seconds') }, ['time']),
   T('get_frame', 'See the composed picture at a moment (a small JPEG of the preview).', { time: num('Timeline seconds') }, ['time']),
+  T('add_captions', 'Listen to the speech in clips (on this computer) and add word-by-word captions. With no clip_ids, every clip with sound that is not on a music-only track you name in skip_track_ids. Takes a while on long clips.', {
+    clip_ids: { type: 'array', items: { type: 'string' } }, skip_track_ids: { type: 'array', items: { type: 'string' }, description: 'Tracks with music or effects to leave out' }, language: str('Spoken language code such as en or hi; omitted = detected'), roman: { type: 'boolean', description: 'Write Hindi in Roman letters (Hinglish)' }, style: str('Caption style id; a wrong one returns the list'),
+  }),
+  T('get_transcript', 'Every captioned word in order with its start and end on the timeline, plus the filler sounds and the long pauses between words.', { from: num('Window start (seconds)'), to: num('Window end (seconds)') }),
+  T('cut_time', 'Remove stretches of time from the whole video and close the gaps: picture, voice and captions are cut together, music keeps playing. Give all stretches in one call, in current timeline seconds.', {
+    ranges: { type: 'array', items: { type: 'object', properties: { start: { type: 'number' }, end: { type: 'number' } }, required: ['start', 'end'], additionalProperties: false } },
+  }, ['ranges']),
+  T('list_motion_templates', 'Ready-made motion graphics with the fields each one takes.', {}),
+  T('make_motion', 'Make a motion graphic and put it on the timeline: from a template, or from a page you write.', {
+    name: str('Short name shown on the clip'), start: num('Timeline seconds'), duration: num('Seconds (up to 60)'), template: str('Template id from list_motion_templates'), html: str('Your own page, instead of a template'),
+    values: { type: 'object', description: 'Field values, e.g. {"title": "Day one"}' }, track_id: str('Video track; omitted = a free one on top'),
+  }, ['name', 'start', 'duration']),
+  T('get_motion', 'The page, fields and current values of a motion graphic clip.', { clip_id: str('Clip id') }, ['clip_id']),
+  T('edit_motion', 'Change a motion graphic: some values, its length, or its whole page. Values the person set are kept unless you change them.', { clip_id: str('Clip id'), values: { type: 'object' }, html: str('The complete new page'), duration: num('Seconds') }, ['clip_id']),
+  T('save_version', 'Save a named version of the project that the person can go back to.', { name: str('Short name') }, ['name']),
   T('undo', 'Undo the last change in the editor.', {}),
 ];
 
@@ -205,4 +231,4 @@ class Agent {
   }
 }
 
-module.exports = { Agent, MODELS, TOOLS, SYSTEM, validate, dropUnanswered };
+module.exports = { Agent, MODELS, TOOLS, SYSTEM, GUIDE, validate, dropUnanswered };

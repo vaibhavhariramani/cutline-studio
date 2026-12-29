@@ -20,11 +20,13 @@ export interface CaptionData {
   provider?: string;
   /** the media the words were transcribed from, if any */
   sourceMediaId?: string;
+  /** the same, when the words came from several files */
+  sourceMediaIds?: string[];
 }
 
 export const DEFAULT_CAPTION_PRESET = 'dynamic-pop';
 
-export function captionData(words: Word[], opts: { language?: string; script?: ScriptKind; presetId?: string; provider?: string; sourceMediaId?: string } = {}): CaptionData {
+export function captionData(words: Word[], opts: { language?: string; script?: ScriptKind; presetId?: string; provider?: string; sourceMediaId?: string; sourceMediaIds?: string[] } = {}): CaptionData {
   const style = getPreset(opts.presetId ?? DEFAULT_CAPTION_PRESET);
   return {
     language: opts.language ?? 'en',
@@ -34,6 +36,7 @@ export function captionData(words: Word[], opts: { language?: string; script?: S
     style,
     provider: opts.provider,
     sourceMediaId: opts.sourceMediaId,
+    ...(opts.sourceMediaIds ? { sourceMediaIds: opts.sourceMediaIds } : {}),
   };
 }
 
@@ -54,7 +57,7 @@ export function wordsOnTimeline(sourceWords: Word[], clip: Clip): Word[] {
 }
 
 /** Add a caption clip covering [start, start + duration); words are given in timeline seconds. */
-export function addCaptionClip(p: Project, timelineWords: Word[], opts: { start?: number; duration?: number; presetId?: string; language?: string; script?: ScriptKind; provider?: string; sourceMediaId?: string; trackId?: string } = {}): { project: Project; clip: Clip } {
+export function addCaptionClip(p: Project, timelineWords: Word[], opts: { start?: number; duration?: number; presetId?: string; language?: string; script?: ScriptKind; provider?: string; sourceMediaId?: string; sourceMediaIds?: string[]; trackId?: string } = {}): { project: Project; clip: Clip } {
   if (!timelineWords.length) throw new Error('No words to caption');
   const fps = p.settings.fps || 30;
   const start = snap(opts.start ?? Math.max(0, timelineWords[0]!.start - 0.1), fps);
