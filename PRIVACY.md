@@ -1,7 +1,7 @@
 # Privacy policy
 
 Cutline Studio is a video editor that runs on your computer. This policy covers the app as
-distributed through GitHub and the Microsoft Store. Last updated: 22 December 2026.
+distributed through GitHub and the Microsoft Store. Last updated: 29 December 2026.
 
 ## What stays on your computer
 
@@ -27,6 +27,14 @@ Only when you use the Assistant panel, the app sends a request to Anthropic's AP
 Your video and audio files themselves are not uploaded. Anthropic handles this data under its
 own terms and privacy policy (https://www.anthropic.com/legal/privacy) and under the terms of
 your API account. Use of the API is billed to your Anthropic account.
+
+## Other agents on your computer
+
+You can let an agent that you run yourself, such as Claude Code or Codex, edit the project that is open. This is off
+until you turn it on in Settings. The app then answers requests from your own computer only (`127.0.0.1`), and only with
+the secret shown in Settings, which is stored encrypted like the API key. An agent can read the same facts about the
+project as the assistant, including small pictures of frames, and passes them to whichever service it uses, under that
+service's terms.
 
 ## Other connections
 

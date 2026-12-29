@@ -4,23 +4,14 @@
 import { useEffect, useRef, useState } from 'react';
 import { editor, commit, toast } from '../store.js';
 import * as TL from '@cutline/engine';
-import { CaptionRenderer, PRESETS, convertScript, groupWords, groupingFromStyle, parseTranscriptJson, applyAutoEmojis } from '@captioner/core';
+import { CaptionRenderer, PRESETS, groupWords, groupingFromStyle } from '@captioner/core';
+import { captionClips, soundClips, speechClips } from '../actions.js';
 import { seek } from '../playback.js';
 
 const api = window.cutline;
 
 const LANGS = [['auto', 'Detect automatically'], ['en', 'English'], ['hi', 'Hindi / Hinglish'], ['mr', 'Marathi'], ['bn', 'Bengali'], ['ur', 'Urdu'], ['ta', 'Tamil'], ['te', 'Telugu'], ['gu', 'Gujarati'], ['pa', 'Punjabi']];
 const SCRIPTS = [['auto', 'As spoken'], ['roman', 'Roman (Hinglish)'], ['native', 'Native script']];
-
-// clips whose sound can be transcribed: video with sound, or audio
-function soundClips(p, onlyId) {
-  return p.clips.filter((c) => {
-    if (onlyId && c.id !== onlyId) return false;
-    const m = c.mediaId && TL.mediaOf(p, c.mediaId);
-    const tr = TL.trackOf(p, c.trackId);
-    return m && !m.missing && (m.kind === 'audio' || m.hasAudio) && tr && !tr.muted && (c.kind === 'video' || c.kind === 'audio');
-  }).sort((a, b) => a.start - b.start);
-}
 
 export function useCaptionProgress() {
   const [prog, setProg] = useState(null);
@@ -118,7 +109,7 @@ export default function CaptionsPanel() {
   const sel = project.clips.find((c) => c.id === selection);
   const selCaption = sel?.kind === 'caption' ? sel : null;
   const fromSelected = sel && soundClips(project, sel.id).length > 0;
-  const targets = soundClips(project, fromSelected ? sel.id : null);
+  const targets = fromSelected ? soundClips(project, sel.id) : speechClips(project);
   const ready = engines && ((engines.whisperCpp.bin && engines.whisperCpp.models.length) || engines.fasterWhisper.ready);
   const captionClips = project.clips.filter((c) => c.kind === 'caption').sort((a, b) => a.start - b.start);
 
@@ -126,29 +117,9 @@ export default function CaptionsPanel() {
     if (!targets.length) { toast('Put a video or audio clip with sound on the timeline first.', 'error'); return; }
     setBusy(true);
     try {
-      const all = [];
-      let language = lang === 'auto' ? null : lang, provider = null;
-      for (const [i, c] of targets.entries()) {
-        const m = TL.mediaOf(project, c.mediaId);
-        // only the part of the file the clip uses, with a little margin
-        const start = Math.max(0, c.in - 0.3), duration = c.out - c.in + 0.6;
-        editor.set({ busy: null });
-        const raw = await api.captions.transcribe(m.path, { language: language || undefined, script, start, duration });
-        let tr = parseTranscriptJson(raw, language || 'en');
-        if (script === 'roman') tr = convertScript(tr, 'roman');
-        language = language || tr.language; provider = raw.provider || provider;
-        all.push(...TL.wordsOnTimeline(tr.words, c));
-        if (targets.length > 1) toast(`Captioned ${i + 1} of ${targets.length} clips`);
-      }
-      if (!all.length) { toast('No speech was found in that sound.', 'error'); return; }
-      all.sort((a, b) => a.start - b.start);
-      let p = editor.get().project;
-      const r = TL.addCaptionClip(p, all, { presetId: preset, language: language || 'en', provider, sourceMediaId: targets.length === 1 ? targets[0].mediaId : undefined });
-      p = r.project;
-      if (emojis) p = TL.editCaption(p, r.clip.id, applyAutoEmojis);
-      commit(p, { select: r.clip.id });
-      editor.set({ rightTab: 'inspector' });
-      toast(`${all.length} words captioned. Edit them in the Inspector; Ctrl+Z undoes.`);
+      const r = await captionClips({ clips: targets, language: lang === 'auto' ? null : lang, script, presetId: preset, emojis, onClip: (i, n) => n > 1 && toast(`Captioned ${i} of ${n} clips`) });
+      editor.set({ inspOpen: true });
+      toast(`${r.words} words captioned. Edit them in the Inspector, or cut the video by them in Transcript.`);
     } catch (e) {
       toast(String(e.message || e).replace(/^Error invoking remote method '[^']+': (Error: )?/, ''), 'error');
     } finally { setBusy(false); }
@@ -167,7 +138,7 @@ export default function CaptionsPanel() {
       <label className="cap-field" title="Which script the words are written in. Captions are never translated.">Writing system<select value={script} onChange={(e) => setScript(e.target.value)}>{SCRIPTS.map(([k, n]) => <option key={k} value={k}>{n}</option>)}</select></label>
       <label className="cap-check"><input type="checkbox" checked={emojis} onChange={(e) => setEmojis(e.target.checked)} /> Add matching emojis</label>
       <button className="primary wide" disabled={!ready || busy || !targets.length} onClick={generate}>
-        {busy ? 'Transcribing…' : fromSelected ? 'Caption the selected clip' : `Caption ${targets.length} clip${targets.length === 1 ? '' : 's'} with sound`}
+        {busy ? 'Transcribing…' : fromSelected ? 'Caption the selected clip' : `Caption ${targets.length} clip${targets.length === 1 ? '' : 's'} with speech`}
       </button>
       {busy && prog && (
         <div className="cap-prog"><div className="bar"><i style={{ width: `${Math.round((prog.fraction ?? 0) * 100)}%` }} /></div><span className="small dim">{prog.message}</span><button className="tiny" onClick={() => api.captions.cancel()}>Cancel</button></div>
@@ -180,7 +151,7 @@ export default function CaptionsPanel() {
       {captionClips.length > 0 && <>
         <h5 className="lib-h">Captions in this project</h5>
         {captionClips.map((c) => (
-          <button key={c.id} className={`cap-item${c.id === selection ? ' on' : ''}`} onClick={() => { editor.set({ selection: c.id, rightTab: 'inspector' }); seek(c.start); }}>
+          <button key={c.id} className={`cap-item${c.id === selection ? ' on' : ''}`} onClick={() => { editor.set({ selection: c.id, inspOpen: true }); seek(c.start); }}>
             <b>{c.caption.style.name}</b>
             <span className="dim small">{c.caption.words.length} words · {c.caption.provider || 'manual'}</span>
           </button>

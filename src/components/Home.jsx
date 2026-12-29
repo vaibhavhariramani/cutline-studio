@@ -5,6 +5,7 @@ import { useEffect, useMemo, useState } from 'react';
 import { toast } from '../store.js';
 import { newProject, openProject, importPipeline, setProject, openHyperframes } from '../actions.js';
 import { short } from '../lib/format.js';
+import Icon, { IconButton } from './Icon.jsx';
 
 const api = window.cutline;
 const when = (ms) => {
@@ -22,7 +23,9 @@ const GROUPS = [
   ['claude', 'Claude Code workspaces', 'Folders you have worked on with Claude Code'],
 ];
 
-export default function Home({ openSettings }) {
+export default function Home({ openSettings, settings }) {
+  const [ask, setAsk] = useState('');
+  const start = () => { if (ask.trim()) newProject(ask.trim()); };
   const [recent, setRecent] = useState(null);
   const [scan, setScan] = useState(null);
   const [progress, setProgress] = useState(null);
@@ -48,15 +51,20 @@ export default function Home({ openSettings }) {
   return (
     <div className="home">
       <aside className="home-nav">
-        <div className="home-logo">✂ Cutline Studio</div>
-        <button className={tab === 'recent' ? 'on' : ''} onClick={() => setTab('recent')}>🕘 Recent work</button>
-        <button className={tab === 'scan' ? 'on' : ''} onClick={() => setTab('scan')}>🔎 Projects on this computer {scan?.items ? <span className="count-pill">{scan.items.length}</span> : null}</button>
+        <div className="home-logo"><Icon name="cut" size={18} /> Cutline Studio</div>
+        <button className={tab === 'recent' ? 'on' : ''} onClick={() => setTab('recent')}><Icon name="clock" /> Recent work</button>
+        <button className={tab === 'scan' ? 'on' : ''} onClick={() => setTab('scan')}><Icon name="scan" /> Projects on this computer {scan?.items ? <span className="count-pill">{scan.items.length}</span> : null}</button>
         <div className="grow" />
-        <button onClick={openSettings}>⚙ Settings &amp; API key</button>
+        <button onClick={openSettings}><Icon name="settings" /> Settings</button>
       </aside>
       <main className="home-main">
+        <h1>What are we making?</h1>
+        <div className="composer home-ask">
+          <textarea rows={2} aria-label="Describe your film" placeholder={settings?.demo ? 'Describe your film. This browser demo plays a few scripted requests' : 'Describe your film, for example: a 30 second reel from my Donegal clips, cut to the music, with a title'} value={ask} onChange={(e) => setAsk(e.target.value)} onKeyDown={(e) => { if (e.key === 'Enter' && !e.shiftKey && !e.nativeEvent.isComposing) { e.preventDefault(); start(); } }} />
+          <div className="composer-row"><span className="dim small grow">Starts a new project and hands this to the assistant</span><IconButton icon="up" className="send" title="Start" disabled={!ask.trim()} onClick={start} /></div>
+        </div>
         <div className="home-actions">
-          <button className="primary big" onClick={newProject}>＋ New project</button>
+          <button className="primary big" onClick={() => newProject()}><Icon name="plus" /> New project</button>
           <button className="big" onClick={() => openProject()}>Open project…</button>
           <button className="big" onClick={() => importPipeline()}>Import talking-head project…</button>
           <button className="big" onClick={() => openHyperframes()}>Open Hyperframes project…</button>

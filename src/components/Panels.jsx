@@ -2,6 +2,12 @@
 // import report.
 import { captionLayers } from '../lib/captions.js';
 import CaptionsPanel from './CaptionsPanel.jsx';
+import TranscriptPanel from './TranscriptPanel.jsx';
+import MotionPanel from './MotionPanel.jsx';
+import AgentsSettings from './AgentsSettings.jsx';
+import Icon, { IconButton } from './Icon.jsx';
+import Menu from './Menu.jsx';
+import { pointAt, refTo } from '../live.js';
 import { useEffect, useMemo, useState } from 'react';
 import { editor, clock, toast } from '../store.js';
 import * as TL from '@cutline/engine';
@@ -12,14 +18,13 @@ import { short, errText } from '../lib/format.js';
 import { getTheme, setTheme } from '../lib/theme.js';
 
 const api = window.cutline;
-const ICON = { video: '🎞', audio: '♪', image: '🖼' };
+const ICON = { video: 'video', audio: 'audio', image: 'image' };
 
 const FX_MIME = 'application/x-cutline-fx';
 export const fxDrag = (item) => (e) => { e.dataTransfer.setData(FX_MIME, JSON.stringify(item)); e.dataTransfer.effectAllowed = 'copy'; };
-// the library across the top of the left panel, as in CapCut: an icon and a word for each tool
 const TABS = [
-  ['media', 'Media', '▣'], ['audio', 'Audio', '♫'], ['text', 'Text', 'T'], ['captions', 'Captions', '▤'],
-  ['effects', 'Effects', '✦'], ['transitions', 'Transitions', '⧉'], ['filters', 'Filters', '◑'],
+  ['media', 'Media', 'media'], ['transcript', 'Transcript', 'transcript'], ['captions', 'Captions', 'captions'], ['text', 'Text', 'text'], ['motion', 'Motion graphics', 'motion'],
+  ['effects', 'Effects', 'effects'], ['transitions', 'Transitions', 'transitions'], ['filters', 'Filters', 'filters'],
 ];
 
 export function MediaBin() {
@@ -28,14 +33,12 @@ export function MediaBin() {
   return (
     <div className="bin">
       <nav className="lib-rail" aria-label="Library">
-        {TABS.map(([k, n, ico]) => (
-          <button key={k} className={`rail-btn${tab === k ? ' on' : ''}`} onClick={() => setTab(k)} title={n}>
-            <span className="rail-ico">{ico}</span><span className="rail-label">{n}</span>
-          </button>
-        ))}
+        {TABS.map(([k, n, ico]) => <IconButton key={k} icon={ico} title={n} on={tab === k} size={17} onClick={() => setTab(k)} />)}
       </nav>
-      {tab === 'media' && <MediaTab kinds={['video', 'image', 'audio']} />}
-      {tab === 'audio' && <MediaTab kinds={['audio']} hint="Import music, voice-overs and sound effects. Drag one onto the timeline, or double-click to add it at the playhead." />}
+      {tab !== 'media' && <div className="lib-title">{TABS.find((x) => x[0] === tab)?.[1]}</div>}
+      {tab === 'media' && <MediaTab />}
+      {tab === 'transcript' && <TranscriptPanel />}
+      {tab === 'motion' && <MotionPanel />}
       {tab === 'captions' && <CaptionsPanel />}
       {tab === 'text' && (
         <div className="bin-list text-presets">
@@ -54,40 +57,52 @@ export function MediaBin() {
   );
 }
 
-function MediaTab({ kinds, hint }) {
+const KINDS = [['all', 'All'], ['video', 'Videos'], ['audio', 'Sound'], ['image', 'Pictures'], ['motion', 'Motion graphics']];
+function MediaTab() {
   const project = editor.use((s) => s.project);
   const queue = editor.use((s) => s.proxyQueue);
   const thumbs = editor.use((s) => s.thumbs) || {};
   const viewer = editor.use((s) => s.viewer);
-  const [q, setQ] = useState('');
+  const [q, setQ] = useState(''), [kind, setKind] = useState('all'), [sort, setSort] = useState('added'), [menu, setMenu] = useState(null);
   const used = new Map();
   for (const c of project.clips) if (c.mediaId) used.set(c.mediaId, (used.get(c.mediaId) || 0) + 1);
-  const media = project.media.filter((m) => kinds.includes(m.kind) && (!q || m.name.toLowerCase().includes(q.toLowerCase())));
+  const kindOf = (m) => (m.motion ? 'motion' : m.kind);
+  const media = project.media.filter((m) => (kind === 'all' || kindOf(m) === kind) && (!q || m.name.toLowerCase().includes(q.toLowerCase())));
+  if (sort === 'name') media.sort((a, b) => a.name.localeCompare(b.name)); else if (sort === 'length') media.sort((a, b) => b.duration - a.duration);
   const add = (m) => { try { addMediaClip(m.id, clock.get().t); } catch (e) { toast(e.message, 'error'); } };
+  const drop = (e) => { const fs = [...(e.dataTransfer.files || [])]; if (fs.length && api.media.pathOf) { e.preventDefault(); importMedia(fs.map(api.media.pathOf)); } };
+  const under = (e) => { const r = e.currentTarget.getBoundingClientRect(); return { x: r.left, y: r.bottom + 4 }; };
   return (
     <>
       <div className="bin-tools">
-        <button className="primary" onClick={() => importMedia()}>+ Import</button>
-        <input placeholder="Search" value={q} onChange={(e) => setQ(e.target.value)} onKeyDown={(e) => e.stopPropagation()} />
+        <label className="search"><Icon name="search" size={14} /><input aria-label="Search files" placeholder="Search" value={q} onChange={(e) => setQ(e.target.value)} onKeyDown={(e) => e.stopPropagation()} /></label>
+        <IconButton icon="only" title="Show only…" on={kind !== 'all'} onClick={(e) => setMenu({ at: under(e), items: KINDS.map(([k, n]) => ({ label: n, icon: k === kind ? 'check' : null, run: () => setKind(k) })) })} />
+        <IconButton icon="sort" title="Sort by…" onClick={(e) => setMenu({ at: under(e), items: [['added', 'Order added'], ['name', 'Name'], ['length', 'Longest first']].map(([k, n]) => ({ label: n, icon: k === sort ? 'check' : null, run: () => setSort(k) })) })} />
+        <IconButton icon="plus" title="Import video, sound or pictures" onClick={() => importMedia()} />
       </div>
+      <div className="lib-title">{KINDS.find((x) => x[0] === kind)[1]} <span className="dim">{media.length}</span></div>
       {queue?.busy && <div className="queue">Making preview copies {queue.done + 1}/{queue.total}: {queue.name} {queue.fraction ? `${Math.round(queue.fraction * 100)}%` : ''}</div>}
-      <div className="bin-list">
-        {!media.length && <p className="dim small pad">{hint || 'Import video, audio or images. Click one to look at it, drag it onto the timeline, or double-click to add it at the playhead.'}</p>}
+      <div className="bin-list" onDragOver={(e) => { if (e.dataTransfer.types.includes('Files')) e.preventDefault(); }} onDrop={drop}>
+        {!project.media.length && <div className="empty-pane"><Icon name="media" size={26} /><b>Add your footage</b><p>Video, sound or pictures. Then drag them onto the timeline, or ask the assistant to lay them out.</p><button className="primary" onClick={() => importMedia()}>Import files</button></div>}
+        {project.media.length > 0 && !media.length && <p className="dim small pad">Nothing matches.</p>}
         <div className="media-grid">
           {media.map((m) => (
-            <div key={m.id} className={`media-card${m.missing ? ' missing' : ''}${viewer?.mediaId === m.id ? ' on' : ''}`} draggable
+            <div key={m.id} className={`media-card${m.missing ? ' missing' : ''}${viewer?.mediaId === m.id ? ' on' : ''}`} draggable tabIndex={0} role="button" aria-label={m.name}
               onDragStart={(e) => { e.dataTransfer.setData('application/x-cutline-media', m.id); e.dataTransfer.effectAllowed = 'copy'; }}
-              onClick={() => editor.set({ viewer: { mediaId: m.id } })} onDoubleClick={() => add(m)} title={`${m.name}\n${m.path}\nClick to view · double-click to add at the playhead · drag onto the timeline`}>
+              onContextMenu={(e) => { e.preventDefault(); setMenu({ at: { x: e.clientX, y: e.clientY }, items: [{ icon: 'sparkle', label: 'Ask about this', run: () => pointAt(refTo.media(m)) }, { icon: 'plus', label: 'Add at the playhead', run: () => add(m) }, { icon: 'play', label: 'View', run: () => editor.set({ viewer: { mediaId: m.id } }) }] }); }}
+              onKeyDown={(e) => { if (e.key === 'Enter') { e.stopPropagation(); editor.set({ viewer: { mediaId: m.id } }); } }}
+              onClick={() => editor.set({ viewer: { mediaId: m.id } })} onDoubleClick={() => { add(m); editor.set({ viewer: null }); }} title={`${m.name}\n${m.path}\nClick to view · double-click to add at the playhead · drag onto the timeline`}>
               <div className={`mthumb k-${m.kind}`}>
-                {thumbs[m.id] ? <img src={thumbs[m.id]} alt="" draggable={false} /> : <span className="ico">{ICON[m.kind]}</span>}
+                {thumbs[m.id] ? <img src={thumbs[m.id]} alt="" draggable={false} /> : <Icon name={m.motion ? 'motion' : ICON[m.kind]} size={20} />}
                 {m.kind !== 'image' && <span className="dur">{short(m.duration)}</span>}
-                {used.get(m.id) ? <span className="used" title="Clips using this file">×{used.get(m.id)}</span> : null}
+                {used.get(m.id) ? <span className="used" title={`On the timeline ${used.get(m.id)} time(s)`}><Icon name="check" size={11} /></span> : null}
               </div>
               <div className="mname">{m.name}</div>
             </div>
           ))}
         </div>
       </div>
+      {menu && <Menu {...menu} close={() => setMenu(null)} />}
     </>
   );
 }
@@ -168,6 +183,7 @@ function FiltersTab() {
   );
 }
 
+const FX_ICON = { adjust: 'filters', wash: 'sparkle', blur: 'dot', motionblur: 'forward', rgbsplit: 'media', vignette: 'focus', grain: 'grip', sharpen: 'key', glow: 'sparkle' };
 const FX_HELP = { adjust: 'Exposure, contrast, colour', wash: 'Tint everything one colour (flashes, fades)', blur: 'Soft focus', motionblur: 'Speed smear in one direction', rgbsplit: 'Colour-fringe glitch', vignette: 'Darker corners', grain: 'Film noise', sharpen: 'Crisper detail', glow: 'Soft bloom on bright parts' };
 function EffectsTab() {
   const sel = editor.use((s) => s.selection);
@@ -176,13 +192,13 @@ function EffectsTab() {
   const apply = (item, asLayer) => { try { const r = applyLibraryItem(item, { asLayer }); toast(r.layer ? 'Added an effect clip at the playhead: it changes everything below it' : 'Effect added: adjust it in the Inspector'); } catch (e) { toast(e.message, 'error'); } };
   return (
     <div className="bin-list lib">
-      <p className="dim small lib-hint">{target ? <>Click to add to <b>{target.label || target.kind}</b>.</> : 'Nothing selected: a click adds an effect clip at the playhead.'} ⧉ always adds an effect clip, which changes every track below it.</p>
+      <p className="dim small lib-hint">{target ? <>Click to add to <b>{target.label || target.kind}</b>.</> : 'Nothing selected: a click adds an effect clip at the playhead.'} The copy button always adds an effect clip, which changes every track below it.</p>
       <div className="fx-list">
         {Object.entries(EFFECTS).filter(([k]) => k !== 'filter' && k !== 'lut').map(([k, d]) => (
           <div key={k} className="fx-item" draggable onDragStart={fxDrag({ kind: 'effect', id: k })} onClick={() => apply({ kind: 'effect', id: k })} title="Click to add · drag onto a clip or the timeline">
-            <span className="fx-ico">{d.icon}</span>
+            <span className="fx-ico"><Icon name={FX_ICON[k] || 'effects'} size={17} /></span>
             <span className="fx-txt"><b>{d.name}</b><span className="dim small">{FX_HELP[k]}</span></span>
-            <button className="tiny" title="Add as an effect clip at the playhead" onClick={(e) => { e.stopPropagation(); apply({ kind: 'effect', id: k }, true); }}>⧉</button>
+            <IconButton icon="copy" size={14} title="Add as an effect clip at the playhead" onClick={(e) => { e.stopPropagation(); apply({ kind: 'effect', id: k }, true); }} />
           </div>
         ))}
       </div>
@@ -213,7 +229,7 @@ function TransitionsTab() {
   );
 }
 
-export function SettingsModal({ settings, onChange, close }) {
+export function SettingsModal({ settings, onChange, close, focus }) {
   const [key, setKey] = useState('');
   const [look, setLook] = useState(getTheme());
   const [err, setErr] = useState(null);
@@ -228,7 +244,7 @@ export function SettingsModal({ settings, onChange, close }) {
         <h3>Settings</h3>
         <h4>Appearance</h4>
         <div className="row-btns" role="group" aria-label="Appearance">{[['system', 'Same as the computer'], ['light', 'Light'], ['dark', 'Dark']].map(([k, n]) => <button key={k} className={look === k ? 'on' : ''} aria-pressed={look === k} onClick={() => { setTheme(k); setLook(k); }}>{n}</button>)}</div>
-        <h4>Anthropic API key</h4>
+        <h4>Built-in assistant: Anthropic API key</h4>
         <p className="small dim">Create one at console.anthropic.com → API keys. It is encrypted with Windows' own data protection and stored only on this computer. Using the assistant is billed to your Anthropic account.</p>
         <div className="row-btns">
           <input type="password" placeholder={settings?.hasKey ? '•••••••• (a key is saved)' : 'sk-ant-…'} value={key} onChange={(e) => setKey(e.target.value)} onKeyDown={(e) => e.stopPropagation()} style={{ flex: 1 }} />
@@ -247,6 +263,7 @@ export function SettingsModal({ settings, onChange, close }) {
           </select>
         </div>
         <p className="small dim">Opus is the most capable; Sonnet is faster and cheaper; Haiku is the cheapest. Medium effort suits most edits. The 5.6 models need an Anthropic account that keeps data for 30 days, which is the normal setting; if yours has zero data retention, choose a 5.5 model.</p>
+        <AgentsSettings focus={focus === 'agents'} />
         <div className="row-btns end"><button onClick={close}>Done</button></div>
       </div>
     </div>
@@ -322,7 +339,7 @@ export function ReportModal({ report, close }) {
 }
 
 export function ShortcutsModal({ close }) {
-  const rows = [['Space', 'Play / pause'], ['← / →', 'One frame back / forward'], ['Shift + ← / →', 'One second back / forward'], ['S', 'Split at the playhead'], ['Q / W', 'Delete left / right of the playhead'], ['Delete', 'Delete the selected clip'], ['Shift + Delete', 'Delete and close the gap'], ['Ctrl + C / Ctrl + V', 'Copy the clip / paste it at the playhead'], ['Ctrl + D', 'Duplicate the clip'], ['M', 'Add or remove a marker at the playhead'], ['Ctrl + Z / Ctrl + Shift + Z', 'Undo / redo'], ['Ctrl + S', 'Save (also saves automatically)'], ['Ctrl + E', 'Export'], ['Ctrl + wheel', 'Zoom the timeline'], ['Home / End', 'Start / end'], ['K', 'Keyframe all properties of the selected clip at the playhead']];
+  const rows = [['Space', 'Play / pause'], ['← / →', 'One frame back / forward'], ['Shift + ← / →', 'One second back / forward'], ['S', 'Split at the playhead'], ['Q / W', 'Delete left / right of the playhead'], ['Delete', 'Delete the selected clip'], ['Shift + Delete', 'Delete and close the gap'], ['Ctrl + C / Ctrl + V', 'Copy the clip / paste it at the playhead'], ['Ctrl + D', 'Duplicate the clip'], ['M', 'Add or remove a marker at the playhead'], ['Ctrl + K', 'Ask the assistant about what is selected'], ['Shift + drag on the ruler', 'Mark a stretch of time'], ['Ctrl + Z / Ctrl + Shift + Z', 'Undo / redo'], ['Ctrl + S', 'Save (also saves automatically)'], ['Ctrl + E', 'Export'], ['Ctrl + wheel', 'Zoom the timeline'], ['Home / End', 'Start / end'], ['K', 'Keyframe all properties of the selected clip at the playhead']];
   return (
     <div className="modal-bg" onMouseDown={close}>
       <div className="modal" onMouseDown={(e) => e.stopPropagation()}>

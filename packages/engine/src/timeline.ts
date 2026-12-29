@@ -11,6 +11,7 @@
 //   scale multiplies the clip's "fit inside the canvas" size. Keyframe t is seconds from clip start.
 
 import type { CaptionData } from './captions';
+import type { Motion } from './motion';
 
 /** Version written by this build. Older files are upgraded by `migrate` when opened. */
 export const VERSION = 2;
@@ -51,6 +52,8 @@ export interface Media {
   duration: number; width?: number; height?: number; fps?: number; hasAudio?: boolean; alpha?: boolean;
   /** path relative to the project file's folder, so projects survive moving to another drive or machine */
   relPath?: string; proxy?: string; missing?: boolean;
+  /** set on a motion graphic: the page the file at `path` was drawn from */
+  motion?: Motion;
 }
 
 export interface Settings { width: number; height: number; fps: number; background: string; textRef?: 'short' | 'height' }

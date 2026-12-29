@@ -56,6 +56,47 @@ tested and what is known not to work.
   picture-in-picture and backgrounds as their own layers, zooms as keyframes, captions as text
   clips, sound effects as audio clips.
 
+## New in 0.4
+
+- **The workspace.** Library and Inspector on each side of the viewer, the assistant down the right, the timeline below.
+  Drag the lines between panes to resize them (double-click to reset); the buttons at the top hide them.
+- **Point and ask.** Select a clip and press *Ask* (Ctrl + K), drag over words in the transcript, hold Shift and drag on
+  the ruler to mark a stretch, use the dotted-square button under the picture to mark a part of it, or type @ in the
+  message. What you point at goes with your message. A marked stretch can also be cut out on the spot.
+- **Watching it happen.** Each step is listed as it runs, the clips it changes light up, and the playhead goes there
+  unless you are playing. You can keep editing meanwhile: the agent is told what you changed. *Go back to before this*
+  under a reply undoes the whole request.
+- **Other agents.** Settings › *Other agents on this computer* turns on an MCP connection and shows what to paste for
+  Claude Code, Codex or another client. They get the same tools as the built-in assistant.
+- **Transcript.** Caption the speech, then cut the video by its words: click, Shift + click or drag to select, Delete to
+  cut. Picture, voice and captions are cut together, while music keeps playing. Pauses over a length you choose, and
+  filler sounds such as "um", can go all at once.
+- **Rough cut** (in an empty conversation) cuts the pauses and then captions the speech. It needs the speech engine, not
+  an API key.
+- **Motion graphics.** Kinetic title, name card, counter, quote, list and end card, or any page the assistant writes.
+  Change the words, colours, numbers and length in the Inspector and press *Update on the timeline*, or open the page
+  code. A page is drawn one exact frame at a time, up to 60 seconds, and can load nothing from the network or your disk.
+- **Versions.** The clock button lists them. Name one yourself; one is also saved before each request to an agent, and
+  the last 20 of those are kept. Going back is itself a change you can undo.
+
+### Writing a motion graphic
+
+A page is one HTML document at the size of the canvas, with a clear background. Animate it with CSS animations or
+`element.animate()`, or define `window.frame = (t) => { … }` to draw any moment yourself; paused timelines in
+`window.__timelines` are moved too. Timers and CSS transitions do not run. List what can be changed by hand and use each
+as `{{name}}`:
+
+```html
+<script type="application/json" id="fields">
+[{"name": "title", "label": "Title", "type": "text", "value": "Day one"},
+ {"name": "accent", "label": "Accent", "type": "color", "value": "#00bec8"}]
+</script>
+<h1 style="color: {{accent}}">{{title}}</h1>
+```
+
+Types are `text`, `color`, `number` and `choice` (with `options`). Fonts in the app: Inter, Montserrat, Poppins, Anton,
+Playfair Display, Instrument Serif and Noto Sans Devanagari.
+
 ## New in 0.3
 
 - **Remove silences:** finds the pauses in a clip (you set how quiet, how long, and how much to keep around the
@@ -104,6 +145,9 @@ tested and what is known not to work.
 | Shift + Delete | Delete and close the gap |
 | Ctrl + C, Ctrl + V, Ctrl + D | Copy, paste at the playhead, duplicate |
 | M | Add or remove a marker |
+| Ctrl + K | Ask about the selection, the marked stretch or this moment |
+| Shift + drag on the ruler | Mark a stretch of time (Esc clears it) |
+| In the transcript: Shift + click, Delete | Select words, cut them from the video |
 | K | Keyframe every property of the selected clip at the playhead |
 | Ctrl + Z / Ctrl + Shift + Z | Undo / redo |
 | Ctrl + S, Ctrl + E | Save, export |
@@ -119,12 +163,18 @@ tested and what is known not to work.
   of projects; the list's previous version is kept once as `root_meta_info.json.before-cutline`.
 - Freeze frames are pictures in a `<project> - freeze frames` folder next to the project. Keep it: the project
   uses them.
+- Motion graphics are drawn to a `<project> - motion` folder, and versions are kept in `<project> - versions`, both next
+  to the project. The project uses the first; deleting the second only loses the versions.
 - Preview copies and export scratch files go in a `<project>.cutline-cache` folder next to it.
   You can delete that folder at any time; preview copies are made again when needed.
 - Settings (window size, recent projects, the encrypted key) live in
   `%APPDATA%\Cutline Studio\settings.json`.
 
 ## What has been tested
+
+Version 0.4, on Linux in a virtual display: an MCP client connected to the running app read the project, made and changed
+motion graphics, cut the silences, read the transcript, saved a version and looked at a frame, and the result was exported.
+Pointing, the transcript, versions, the rough cut without the speech engine and the panes were checked in the browser demo.
 
 On Linux (version 0.3, in a virtual display with software rendering): opening the sample project, copy, paste,
 duplicate, markers, undo, silence removal, beats, freeze frame, mirror and a full 28-second export; five exported
@@ -147,7 +197,10 @@ On Windows 11 (RTX 4060 Laptop, 16 GB RAM, version 0.2 and earlier):
 
 Not tested yet:
 
-- **Version 0.3 on Windows**, beyond the automated tests.
+- **Versions 0.3 and 0.4 on Windows**, beyond the automated tests.
+- The rough cut and *add captions* with a real recording in version 0.4.
+- A whole edit made by Claude Code or Codex. Claude Code was seen to connect; the editing was done by a test client that
+  speaks the same protocol.
 - **The assistant against the live API.** The tools were exercised directly; a full chat needs
   an API key.
 - A full-length 20-minute export (short ranges only). In the busiest stretch, export ran about
@@ -162,6 +215,7 @@ Not tested yet:
 ## Known limits
 
 - The installer is for Windows. The app also starts and exports from source on Linux; macOS is untested.
+- Parts of a motion graphic cannot be dragged in the viewer; its words, colours and code are changed in the Inspector.
 - *Mirror* is carried to CapCut but not to DaVinci Resolve (flip the clip there).
 - Beats are found by a steady tempo; music that speeds up or slows down a lot may be marked wrong.
 - Effect strength is set per effect, not animated with keyframes (fade an effect clip instead).

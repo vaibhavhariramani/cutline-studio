@@ -5,6 +5,26 @@ and versions follow [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
+## [0.4.0] - 2026-12-29
+
+### Added
+
+- A new workspace: library, viewer, Inspector and assistant side by side above the timeline, in dark or light. Panes
+  resize and hide. The look follows [OpenFilm](https://github.com/openfilm/openfilm) (MIT).
+- Point at anything and ask: a clip, a moment, a stretch of time, words, a file or a part of the picture (Ctrl+K, @).
+- Agents you already use can edit the open project over MCP, such as Claude Code and Codex. Off until you turn it on.
+- Watch changes land: what an agent changes lights up on the timeline, and it is told what you changed.
+- Edit by transcript: select words and cut them from the video, or cut every long pause or filler sound at once.
+- Rough cut: pauses out and captions on in one click, without an API key.
+- Motion graphics: six animated templates, or any page of HTML and CSS, as clips with a clear background.
+- Versions: save one by name, or go back to before any request.
+- Describe a film on the home page to start it. Rotate and scale from every corner in the viewer.
+
+### Changed
+
+- Track buttons are in one "Add a track" menu, and clips have a right-click menu.
+- *Caption* leaves out clips that look like music.
+
 ## [0.3.0] - 2026-12-22
 
 ### Added
@@ -40,5 +60,6 @@ and versions follow [Semantic Versioning](https://semver.org/).
 
 - First version: timeline, keyframes, effects, transitions, assistant and MP4 export.
 
-[Unreleased]: https://github.com/vaibhavhariramani/cutline-studio/compare/v0.3.0...HEAD
+[Unreleased]: https://github.com/vaibhavhariramani/cutline-studio/compare/v0.4.0...HEAD
+[0.4.0]: https://github.com/vaibhavhariramani/cutline-studio/compare/v0.3.0...v0.4.0
 [0.3.0]: https://github.com/vaibhavhariramani/cutline-studio/releases/tag/v0.3.0

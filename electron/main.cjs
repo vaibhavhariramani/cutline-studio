@@ -8,7 +8,10 @@ const { mediaEntry, ProxyQueue, ThumbQueue } = require('./media.cjs');
 const { importReel, isReel } = require('./import-reel.cjs');
 const { importPipeline } = require('./import-pipeline.cjs');
 const { exportProject } = require('./export.cjs');
-const { Agent, MODELS } = require('./agent.cjs');
+const { Agent, MODELS, TOOLS, GUIDE, validate } = require('./agent.cjs');
+const mcp = require('./mcp.cjs');
+const versions = require('./versions.cjs');
+const { renderMotion, fontCss } = require('./motion.cjs');
 const { scan } = require('./scan.cjs');
 const analyze = require('./analyze.cjs');
 const hyper = require('./hyperframes.cjs');
@@ -86,7 +89,9 @@ function createWindow() {
   const s = store.read();
   const b = s.bounds || { width: 1500, height: 900 };
   win = new BrowserWindow({
-    ...b, minWidth: 1100, minHeight: 680, backgroundColor: '#15171c', title: 'Cutline Studio', show: false,
+    ...b, minWidth: 1100, minHeight: 680, backgroundColor: '#141414', title: 'Cutline Studio', show: false,
+    // the page draws the title bar; the system still draws the window's own buttons in it
+    titleBarStyle: process.platform === 'darwin' ? 'hiddenInset' : 'hidden', ...(process.platform === 'darwin' ? {} : { titleBarOverlay: { color: '#202020', symbolColor: '#f0f0f0', height: 35 } }),
     icon: path.join(__dirname, '..', 'build', 'icon.png'),
     webPreferences: { preload: path.join(__dirname, 'preload.cjs'), contextIsolation: true, nodeIntegration: false, sandbox: true, backgroundThrottling: false },
   });
@@ -135,16 +140,51 @@ function createWindow() {
 const agent = new Agent({ getKey: store.getApiKey, getSettings: () => ({ model: store.read().model, effort: store.read().effort }) });
 const pendingTools = new Map();
 let toolSeq = 0;
-function callTool(name, input) {
+const SLOW = new Set(['add_captions', 'make_motion', 'edit_motion']); // they listen to or draw whole clips
+function callTool(name, input, client) {
   return new Promise((resolve, reject) => {
     const id = ++toolSeq;
     pendingTools.set(id, { resolve, reject });
-    send('agent:tool-call', { id, name, input });
-    setTimeout(() => { if (pendingTools.has(id)) { pendingTools.delete(id); reject(new Error('the editor did not answer in time')); } }, 180000);
+    send('agent:tool-call', { id, name, input, client });
+    setTimeout(() => { if (pendingTools.has(id)) { pendingTools.delete(id); reject(new Error('the editor did not answer in time')); } }, SLOW.has(name) ? 1800000 : 180000);
   });
 }
 
+// ── other agents on this computer (mcp.cjs): on only while the person has it switched on ──
+let agents = null, agentsError = null;
+async function setAgents(on) {
+  if (agents) { await agents.close(); agents = null; }
+  agentsError = null;
+  if (on) {
+    try {
+      agents = await mcp.startMcp({ token: store.agentToken(mcp.newToken), port: Number(process.env.CUTLINE_MCP_PORT) || mcp.PORT, tools: TOOLS, guide: GUIDE, validate, version: app.getVersion(),
+        callTool });
+    } catch (e) { agentsError = String(e.message || e); }
+  }
+  return agentsInfo();
+}
+const agentsInfo = () => ({ on: Boolean(agents), url: agents?.url, token: agents ? store.agentToken() : undefined, error: agentsError });
+
 function registerIpc() {
+  ipcMain.handle('agents:get', agentsInfo);
+  ipcMain.handle('agents:set', async (_, on) => { const r = await setAgents(Boolean(on)); store.write({ agents: r.on }); return r; });
+  ipcMain.handle('versions:list', (_, p) => versions.list(p));
+  ipcMain.handle('versions:save', (_, p, project, info) => versions.save(p, project, info));
+  ipcMain.handle('versions:read', (_, p, id) => versions.read(p, id));
+  ipcMain.handle('versions:remove', (_, p, id) => versions.remove(p, id));
+  // a motion graphic is drawn next to the project: the project depends on it, so it is not in the cache folder
+  ipcMain.handle('motion:render', async (_, projectPath, { html, name, width, height, fps, duration }) => {
+    const dir = path.join(path.dirname(projectPath), `${path.basename(projectPath, '.cutline')} - motion`);
+    fs.mkdirSync(dir, { recursive: true });
+    const base = String(name || 'motion').replace(/[^\w .()-]+/g, '').trim().slice(0, 50) || 'motion';
+    let out = path.join(dir, `${base}.mov`);
+    for (let i = 2; fs.existsSync(out); i++) out = path.join(dir, `${base} (${i}).mov`);
+    const r = await renderMotion({ html, width, height, fps, duration, out, fontsDir: path.join(__dirname, '..', 'dist', 'assets'), tempDir: path.join(app.getPath('temp'), 'cutline-motion'), onProgress: (f) => send('motion:progress', { name, fraction: f }) });
+    return { media: mediaEntry(out, idGen.next('m')), problems: r.problems };
+  });
+  ipcMain.handle('motion:fonts', (_, html) => fontCss(String(html), path.join(__dirname, '..', 'dist', 'assets')));
+  ipcMain.on('app:menu', (_, x, y) => Menu.getApplicationMenu()?.popup({ window: win, x: Math.round(x), y: Math.round(y) }));
+  ipcMain.on('app:titlebar', (_, { color, symbolColor }) => { if (process.platform !== 'darwin' && /^#[0-9a-f]{6}$/i.test(color) && /^#[0-9a-f]{6}$/i.test(symbolColor)) try { win.setTitleBarOverlay({ color, symbolColor, height: 35 }); } catch { /* this window has the system's own title bar */ } });
   ipcMain.handle('app:info', () => ({ version: app.getVersion(), models: MODELS, platform: process.platform }));
   ipcMain.on('app:close-ok', () => { if (win) { win.__closingOk = true; win.close(); } });
   ipcMain.handle('settings:get', () => store.publicSettings());
@@ -415,6 +455,7 @@ else {
     protocol.handle('cutline-media', serveMedia);
     registerIpc();
     createWindow();
+    if (store.read().agents) setAgents(true);
   });
   app.on('window-all-closed', () => app.quit());
 }

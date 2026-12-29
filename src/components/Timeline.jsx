@@ -5,13 +5,18 @@ import { useEffect, useRef, useState } from 'react';
 import { editor, clock, preview, commitFrom, commit, quiet, toast } from '../store.js';
 import * as TL from '@cutline/engine';
 import { seek, pause } from '../playback.js';
-import { addMediaClip, splitAtPlayhead, deleteSelection, rippleDeleteSelection, trimAtPlayhead, applyLibraryItem, transitionTarget, duplicateClip, flipSelection, canFlip, freezeFrame, toggleMarker } from '../actions.js';
+import { addMediaClip, splitAtPlayhead, deleteSelection, rippleDeleteSelection, trimAtPlayhead, applyLibraryItem, transitionTarget, duplicateClip, flipSelection, canFlip, freezeFrame, toggleMarker, cutTimes } from '../actions.js';
 import { undo, redo } from '../store.js';
+import Icon, { IconButton } from './Icon.jsx';
+import Menu from './Menu.jsx';
+import { pointAt, refTo } from '../live.js';
 import { transitionById } from '@cutline/engine';
 import { short, clamp, errText } from '../lib/format.js';
 
-const HEAD = 168;
-const ROW_H = { video: 60, text: 34, caption: 34, effect: 30, audio: 44 };
+const HEAD = 132;
+const ROW_H = { video: 68, text: 26, caption: 26, effect: 26, audio: 44 };
+const STRIP = 16; // the name above a clip's pictures or sound
+const CODE = { video: 'V', text: 'T', caption: 'C', effect: 'E', audio: 'A' };
 
 // what a clip shows inside its block: a filmstrip of its frames and/or the waveform of its sound, for the
 // part of the file it plays (CapCut-style). Frames are tiles of one sprite made once per file.
@@ -41,11 +46,10 @@ function ClipArt({ c, m, w, h, pps, strip, thumb }) {
   }
   return <span className="clip-art" aria-hidden>{out}</span>;
 }
-const TRACK_ICON = { video: '🎞', text: 'T', caption: 'CC', effect: '✦', audio: '♪' };
 
 function Playhead({ pps }) {
   const t = clock.use((s) => s.t);
-  return <div className="playhead" style={{ left: HEAD + t * pps }} />;
+  return <div className="playhead" style={{ left: HEAD + t * pps }}><i /></div>;
 }
 
 // markers on the ruler: click one to go to it, right-click to remove it
@@ -59,6 +63,7 @@ function Markers({ list, pps }) {
   ));
 }
 
+const clockTime = (s, step) => `${String(Math.floor(s / 60)).padStart(2, '0')}:${String(Math.floor(s % 60)).padStart(2, '0')}${step < 1 ? `.${Math.round((s % 1) * 10)}` : ''}`;
 function Ruler({ pps, width, onScrub, markers }) {
   const step = [0.5, 1, 2, 5, 10, 15, 30, 60, 120, 300].find((s) => s * pps >= 70) || 600;
   const ticks = [];
@@ -66,7 +71,8 @@ function Ruler({ pps, width, onScrub, markers }) {
   return (
     <div className="ruler" onPointerDown={onScrub}>
       <div className="ruler-head" />
-      {ticks.map((s) => <div key={s} className="tick" style={{ left: HEAD + s * pps }}><span>{short(s)}</span></div>)}
+      <div className="minor" style={{ left: HEAD, backgroundSize: `${(step * pps) / 5}px 100%` }} />
+      {ticks.map((s) => <div key={s} className="tick" style={{ left: HEAD + s * pps }}><span>{clockTime(s, step)}</span></div>)}
       <Markers list={markers} pps={pps} />
     </div>
   );
@@ -100,13 +106,23 @@ export default function Timeline() {
     return e;
   };
   const snapT = (t, skipId) => {
+    if (!editor.get().snap) return TL.snap(t, fps);
     let best = TL.snap(t, fps), bd = 8 / pps;
     for (const e of edges(skipId)) if (Math.abs(e - t) < bd) { bd = Math.abs(e - t); best = e; }
     return best;
   };
 
   function onScrub(e) {
+    if (e.button !== 0) return;
     pause();
+    if (e.shiftKey) { // mark a stretch of time
+      const a0 = snapT(timeAt(e.clientX));
+      const mark = (ev) => { const b = snapT(timeAt(ev.clientX)); if (Math.abs(b - a0) > 1 / fps) editor.set({ stretch: { a: Math.min(a0, b), b: Math.max(a0, b) } }); };
+      const end = () => { window.removeEventListener('pointermove', mark); window.removeEventListener('pointerup', end); };
+      window.addEventListener('pointermove', mark); window.addEventListener('pointerup', end);
+      return;
+    }
+    if (editor.get().stretch) editor.set({ stretch: null });
     seek(timeAt(e.clientX));
     const move = (ev) => seek(timeAt(ev.clientX));
     const up = () => { window.removeEventListener('pointermove', move); window.removeEventListener('pointerup', up); };
@@ -227,35 +243,62 @@ export default function Timeline() {
     commit({ ...project, tracks: TL.insertTrack(project.tracks, { id: TL.uid(kind[0]), kind, name: `${TL.TRACK_NAME[kind]} ${n}` }) });
   };
 
+  const flash = editor.use((s) => s.flash), stretch = editor.use((s) => s.stretch), snapOn = editor.use((s) => s.snap), canUndo = editor.use((s) => s.past.length > 0), canRedo = editor.use((s) => s.future.length > 0);
+  const [menu, setMenu] = useState(null);
+  // what the agent just changed is brought into view
+  useEffect(() => {
+    const el = scroller.current, c = flash && project.clips.find((x) => x.id === flash.ids[0]);
+    if (!c) return;
+    const x = HEAD + c.start * pps;
+    if (x < el.scrollLeft + HEAD || x > el.scrollLeft + el.clientWidth - 40) el.scrollTo({ left: Math.max(0, x - HEAD - 80), behavior: 'smooth' });
+    el.querySelector(`[data-clip="${c.id}"]`)?.scrollIntoView({ block: 'nearest', inline: 'nearest' });
+  }, [flash?.at]);
+  const freeze = () => freezeFrame().catch((e) => toast(errText(e), 'error'));
+  const clipMenu = (e, c) => {
+    e.preventDefault(); e.stopPropagation();
+    editor.set({ selection: c.id });
+    const locked = TL.trackOf(project, c.trackId)?.locked;
+    setMenu({ at: { x: e.clientX, y: e.clientY }, items: [
+      { icon: 'sparkle', label: 'Ask about this', key: 'Ctrl K', run: () => pointAt(refTo.clip(editor.get().project, c)) }, '-',
+      { icon: 'split', label: 'Split at the playhead', key: 'S', disabled: locked, run: splitAtPlayhead }, { icon: 'copy', label: 'Duplicate', key: 'Ctrl D', run: () => duplicateClip(c.id) },
+      { icon: 'mirror', label: 'Mirror', disabled: locked || !canFlip(project, c), run: () => flipSelection('h') },
+      c.kind === 'caption' && { icon: 'transcript', label: 'Edit by transcript', run: () => editor.set({ libTab: 'transcript', libOpen: true }) },
+      '-', { icon: 'trash', label: 'Delete', key: 'Del', disabled: locked, danger: true, run: deleteSelection }, { icon: 'ripple', label: 'Delete and close the gap', key: 'Shift Del', disabled: locked, danger: true, run: rippleDeleteSelection },
+    ] });
+  };
+  const trackMenu = (e, tr) => { e.preventDefault(); setMenu({ at: { x: e.clientX, y: e.clientY }, items: [{ head: tr.name }, { icon: 'sparkle', label: 'Ask about this track', run: () => pointAt(refTo.track(tr)) }, { icon: 'trash', label: 'Remove track', danger: true, run: () => removeTrack(tr) }] }); };
+  const cutStretch = () => { try { const r = cutTimes([{ start: stretch.a, end: stretch.b }]); editor.set({ stretch: null }); toast(`${r.seconds.toFixed(1)} s cut. Ctrl+Z brings it back.`); } catch (e) { toast(errText(e), 'error'); } };
+  // V1 is the lowest picture track, as on other timelines
+  const codes = {}, counts = {};
+  for (const t of project.tracks) codes[t.id] = `${CODE[t.kind]}${(counts[t.kind] = (counts[t.kind] || 0) + 1)}`;
   const strips = editor.use((s) => s.strips) || {}, thumbs = editor.use((s) => s.thumbs) || {};
   const selClip = project.clips.find((c) => c.id === selection);
   const wins = TL.transitionWindows(project);
   return (
-    <div className="timeline">
-      <div className="tl-toolbar">
-        <button className="icon" onClick={() => undo()} title="Undo (Ctrl+Z)">↶</button>
-        <button className="icon" onClick={() => redo()} title="Redo (Ctrl+Shift+Z)">↷</button>
+    <div className="timeline" aria-label="Timeline" role="region">
+      <div className="tl-toolbar" role="toolbar" aria-label="Timeline">
+        <IconButton icon="plus" title="Add a track" onClick={(e) => { const r = e.currentTarget.getBoundingClientRect(); setMenu({ at: { x: r.left, y: r.bottom + 4 }, items: [['video', 'Video track'], ['text', 'Text track'], ['caption', 'Caption track'], ['effect', 'Effect track (changes every track below it)'], ['audio', 'Audio track']].map(([k, n]) => ({ icon: { video: 'video', text: 'text', caption: 'captions', effect: 'effects', audio: 'audio' }[k], label: n, run: () => addTrack(k) })) }); }} />
         <span className="sep" />
-        <button className="icon" onClick={splitAtPlayhead} title="Split at the playhead (S)">✂</button>
-        <button className="icon" onClick={() => trimAtPlayhead('left')} title="Delete left of the playhead (Q)">⇤</button>
-        <button className="icon" onClick={() => trimAtPlayhead('right')} title="Delete right of the playhead (W)">⇥</button>
-        <button className="icon" onClick={deleteSelection} disabled={!selection} title="Delete (Del)">🗑</button>
-        <button className="icon" onClick={rippleDeleteSelection} disabled={!selection} title="Ripple delete: delete and close the gap (Shift+Del)">⇠🗑</button>
-        <button className="icon" onClick={() => duplicateClip()} disabled={!selection} title="Duplicate (Ctrl+D)">⧉</button>
-        <button className="icon" onClick={() => flipSelection('h')} disabled={!canFlip(project, selClip)} title="Mirror left to right">⇋</button>
-        <button className="icon" onClick={() => freezeFrame().catch((e) => toast(errText(e), 'error'))} title="Freeze frame: hold the picture at the playhead for 2 seconds">❄</button>
-        <button className="icon" onClick={toggleMarker} title="Add or remove a marker at the playhead (M)">⚑</button>
-        <button onClick={() => editor.set({ modal: { type: 'silence' } })} title="Find the pauses in the speech and cut them out">Remove silences</button>
+        <IconButton icon="undo" title="Undo (Ctrl+Z)" disabled={!canUndo} onClick={() => undo()} />
+        <IconButton icon="redo" title="Redo (Ctrl+Shift+Z)" disabled={!canRedo} onClick={() => redo()} />
         <span className="sep" />
-        <button onClick={() => addTrack('video')}>+ Video track</button>
-        <button onClick={() => addTrack('text')}>+ Text track</button>
-        <button onClick={() => addTrack('effect')} title="Effect clips on this track change every track below it">+ Effect track</button>
-        <button onClick={() => addTrack('audio')}>+ Audio track</button>
-        <button onClick={() => addTrack('caption')}>+ Caption track</button>
+        <IconButton icon="split" title="Split at the playhead (S)" onClick={splitAtPlayhead} />
+        <IconButton icon="trimleft" title="Delete left of the playhead (Q)" onClick={() => trimAtPlayhead('left')} />
+        <IconButton icon="trimright" title="Delete right of the playhead (W)" onClick={() => trimAtPlayhead('right')} />
+        <IconButton icon="trash" title="Delete (Del)" disabled={!selection} onClick={deleteSelection} />
+        <IconButton icon="ripple" title="Delete and close the gap (Shift+Del)" disabled={!selection} onClick={rippleDeleteSelection} />
+        <IconButton icon="copy" title="Duplicate (Ctrl+D)" disabled={!selection} onClick={() => duplicateClip()} />
+        <IconButton icon="freeze" title="Freeze frame: hold the picture at the playhead for 2 seconds" onClick={freeze} />
+        <IconButton icon="flag" title="Add or remove a marker at the playhead (M)" onClick={toggleMarker} />
+        <button className="tool" onClick={() => editor.set({ modal: { type: 'silence' } })} title="Find the pauses in the speech and cut them out"><Icon name="cut" size={15} /> Cut pauses</button>
         <span className="grow" />
-        <span className="dim small">{project.clips.length} clips · {short(dur)}</span>
-        <button onClick={() => setPps(clamp((scroller.current.clientWidth - HEAD - 40) / Math.max(1, dur), 2, 600))}>Fit</button>
-        <input type="range" min="0" max="1" step="0.001" value={Math.log(pps / 2) / Math.log(300)} onChange={(e) => setPps(2 * Math.pow(300, Number(e.target.value)))} title="Zoom (Ctrl + wheel)" />
+        {stretch && <span className="stretch-bar"><b>{(stretch.b - stretch.a).toFixed(1)} s</b><button onClick={() => pointAt(refTo.stretch(stretch.a, stretch.b))}><Icon name="sparkle" size={13} /> Ask</button><button onClick={cutStretch}><Icon name="cut" size={13} /> Cut out</button><IconButton icon="close" size={13} title="Clear the marked stretch (Esc)" onClick={() => editor.set({ stretch: null })} /></span>}
+        <IconButton icon="magnet" title="Snap to edges, markers and the playhead" on={snapOn} onClick={() => editor.set({ snap: !snapOn })} />
+        <span className="sep" />
+        <IconButton icon="zoomout" title="Zoom out (Ctrl + wheel)" onClick={() => setPps(clamp(pps / 1.4, 2, 600))} />
+        <input type="range" min="0" max="1" step="0.001" aria-label="Zoom" value={Math.log(pps / 2) / Math.log(300)} onChange={(e) => setPps(2 * Math.pow(300, Number(e.target.value)))} />
+        <IconButton icon="zoomin" title="Zoom in (Ctrl + wheel)" onClick={() => setPps(clamp(pps * 1.4, 2, 600))} />
+        <IconButton icon="fit" title="Fit the whole film" onClick={() => setPps(clamp((scroller.current.clientWidth - HEAD - 40) / Math.max(1, dur), 2, 600))} />
       </div>
       <div className="tl-scroll" ref={scroller}>
         <div className="tl-inner" style={{ width }}>
@@ -263,13 +306,13 @@ export default function Timeline() {
           {rows.map((tr) => (
             <div key={tr.id} className={`row k-${tr.kind}${ghost === tr.id ? ' drop' : ''}`} style={{ height: ROW_H[tr.kind] }} data-track={tr.id}
               onPointerDown={onRowDown} onDragOver={(e) => { e.preventDefault(); setGhost(tr.id); }} onDragLeave={() => setGhost(null)} onDrop={(e) => onDrop(e, tr)}>
-              <div className="row-head">
-                <span className="tname" title={tr.name}>{TRACK_ICON[tr.kind]} {tr.name}</span>
+              <div className="row-head" onContextMenu={(e) => trackMenu(e, tr)}>
+                <span className="tcode" title={tr.name}>{codes[tr.id]}</span>
+                <IconButton icon={tr.locked ? 'lock' : 'unlock'} size={14} on={tr.locked} title={`Lock ${tr.name}`} onClick={() => setTrack(tr.id, { locked: !tr.locked })} />
                 {tr.kind === 'audio'
-                  ? <button className={`tiny${tr.muted ? ' on' : ''}`} title="Mute" onClick={() => setTrack(tr.id, { muted: !tr.muted })}>{tr.muted ? '🔇' : '🔈'}</button>
-                  : <button className={`tiny${tr.hidden ? ' on' : ''}`} title="Hide" onClick={() => setTrack(tr.id, { hidden: !tr.hidden })}>{tr.hidden ? '🚫' : '👁'}</button>}
-                <button className={`tiny${tr.locked ? ' on' : ''}`} title="Lock" onClick={() => setTrack(tr.id, { locked: !tr.locked })}>{tr.locked ? '🔒' : '🔓'}</button>
-                <button className="tiny" title="Remove empty track" onClick={() => removeTrack(tr)}>✕</button>
+                  ? <IconButton icon={tr.muted ? 'mute' : 'sound'} size={14} on={tr.muted} title={`Mute ${tr.name}`} onClick={() => setTrack(tr.id, { muted: !tr.muted })} />
+                  : <IconButton icon={tr.hidden ? 'eyeoff' : 'eye'} size={14} on={tr.hidden} title={`Hide ${tr.name}`} onClick={() => setTrack(tr.id, { hidden: !tr.hidden })} />}
+                <span className="tname">{tr.name}</span>
               </div>
               <div className="row-lane" data-track={tr.id}>
                 {project.clips.filter((c) => c.trackId === tr.id).map((c) => {
@@ -277,11 +320,11 @@ export default function Timeline() {
                   const m = c.mediaId ? TL.mediaOf(project, c.mediaId) : null;
                   const kfs = c.id === selection ? [...new Set(Object.values(c.keyframes || {}).flat().map((k) => k.t))] : [];
                   return (
-                    <div key={c.id} data-clip={c.id} className={`clip c-${c.kind}${c.id === selection ? ' sel' : ''}${m?.missing ? ' missing' : ''}`} style={{ left: c.start * pps, width: w }}
+                    <div key={c.id} data-clip={c.id} className={`clip c-${c.kind}${c.id === selection ? ' sel' : ''}${m?.missing ? ' missing' : ''}${m?.motion ? ' c-motion' : m?.kind === 'image' ? ' c-image' : ''}${flash?.ids.includes(c.id) ? ' flash' : ''}`} style={{ left: c.start * pps, width: w }} onContextMenu={(e) => clipMenu(e, c)}
                       onPointerDown={(e) => onClipDown(e, c)} onPointerMove={onClipMove} onPointerUp={onClipUp} title={`${c.label || m?.name || ''}\n${short(c.start)} → ${short(TL.clipEnd(c))}`}>
-                      <ClipArt c={c} m={m} w={w} h={ROW_H[tr.kind] - 4} pps={pps} strip={m && strips[m.id]} thumb={m && thumbs[m.id]} />
+                      <ClipArt c={c} m={m} w={w} h={ROW_H[tr.kind] - 4 - STRIP} pps={pps} strip={m && strips[m.id]} thumb={m && thumbs[m.id]} />
                       {c.kind !== 'effect' && c.effects?.some((x) => x.on !== false) && w > 18 && <span className="fxb" title={`${c.effects.length} effect(s)`}>fx</span>}
-                      {w > 24 && <span className="clabel">{c.kind === 'text' ? c.text?.content?.replace(/\*/g, '') : c.kind === 'caption' ? c.caption?.words?.map((x) => x.text).join(' ') : c.label || m?.name}</span>}
+                      {w > 24 && <span className="clabel">{c.kind === 'text' ? c.text?.content?.replace(/\*/g, '') : c.kind === 'caption' ? c.caption?.words?.map((x) => x.text).join(' ') : c.label || m?.name}{m && w > 90 && <em> {TL.clipDuration(c).toFixed(1)}s</em>}</span>}
                       {kfs.map((t) => <i key={t} className="kf" style={{ left: t * pps - 4 }} />)}
                       {Object.keys(c.keyframes || {}).length > 0 && c.id !== selection && w > 30 && <i className="kf-dot" />}
                     </div>
@@ -289,15 +332,17 @@ export default function Timeline() {
                 })}
                 {wins.filter((x) => x.trackId === tr.id).map((x) => (
                   <div key={`tr-${x.b.id}`} className={`trans${x.b.id === selection ? ' sel' : ''}`} style={{ left: x.t0 * pps, width: Math.max(8, (x.t1 - x.t0) * pps) }} title={`${transitionById(x.type)?.name || x.type} · ${(x.t1 - x.t0).toFixed(2)} s (click to edit)`}
-                    onPointerDown={(e) => { e.stopPropagation(); editor.set({ selection: x.b.id, rightTab: 'inspector' }); }}>⋈</div>
+                    onPointerDown={(e) => { e.stopPropagation(); editor.set({ selection: x.b.id, inspOpen: true }); }}><Icon name="transitions" size={12} /></div>
                 ))}
               </div>
             </div>
           ))}
           <Playhead pps={pps} />
+          {stretch && <div className="stretch" style={{ left: HEAD + stretch.a * pps, width: (stretch.b - stretch.a) * pps }} />}
           {selClip && <div className="sel-range" style={{ left: HEAD + selClip.start * pps, width: TL.clipDuration(selClip) * pps }} />}
         </div>
       </div>
+      {menu && <Menu {...menu} close={() => setMenu(null)} />}
     </div>
   );
 }

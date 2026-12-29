@@ -1,5 +1,5 @@
 // The only bridge between the editor page and the system. Everything is an explicit call.
-const { contextBridge, ipcRenderer } = require('electron');
+const { contextBridge, ipcRenderer, webUtils } = require('electron');
 
 const on = (ch, fn) => { const h = (_, payload) => fn(payload); ipcRenderer.on(ch, h); return () => ipcRenderer.removeListener(ch, h); };
 
@@ -22,6 +22,7 @@ contextBridge.exposeInMainWorld('cutline', {
   },
   media: {
     import: (projectPath, paths) => ipcRenderer.invoke('media:import', projectPath, paths),
+    pathOf: (file) => webUtils.getPathForFile(file), // of a file dropped on the window
     makeProxies: (projectPath, media) => ipcRenderer.invoke('media:proxies', projectPath, media),
     thumbs: (projectPath, media) => ipcRenderer.invoke('media:thumbs', projectPath, media),
     silences: (file, opts) => ipcRenderer.invoke('media:silences', file, opts),
@@ -56,5 +57,15 @@ contextBridge.exposeInMainWorld('cutline', {
     stop: () => ipcRenderer.invoke('agent:stop'),
     toolResult: (id, result, error) => ipcRenderer.send('agent:tool-result', { id, result, error }),
   },
+  agents: { get: () => ipcRenderer.invoke('agents:get'), set: (v) => ipcRenderer.invoke('agents:set', v) },
+  versions: {
+    list: (p) => ipcRenderer.invoke('versions:list', p),
+    save: (p, project, info) => ipcRenderer.invoke('versions:save', p, project, info),
+    read: (p, id) => ipcRenderer.invoke('versions:read', p, id),
+    remove: (p, id) => ipcRenderer.invoke('versions:remove', p, id),
+  },
+  motion: { render: (projectPath, job) => ipcRenderer.invoke('motion:render', projectPath, job), fonts: (html) => ipcRenderer.invoke('motion:fonts', html) },
+  menu: (x, y) => ipcRenderer.send('app:menu', x, y),
+  titlebar: (c) => ipcRenderer.send('app:titlebar', c),
   on,
 });

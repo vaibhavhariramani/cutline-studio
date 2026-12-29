@@ -1,0 +1,12 @@
+<!doctype html>
+<meta charset="utf-8">
+<!-- Plays a motion graphic in the library and the Inspector. It is opened in a sandboxed frame, so the page it is
+     given has no access to the editor, and this policy leaves it nothing to load or call. -->
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; img-src data:; font-src data:">
+<script>
+addEventListener('message', (e) => {
+  if (e.source !== parent || typeof e.data?.html !== 'string') return;
+  document.open(); document.write(e.data.html); document.close();
+}, { once: true });
+parent.postMessage('motion-preview-ready', '*');
+</script>

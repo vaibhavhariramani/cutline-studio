@@ -15,6 +15,8 @@ import { tc } from '../lib/format.js';
 import { Compositor } from '../lib/gl.js';
 import { lutSpec, onLutLoaded } from '../lib/luts.js';
 import { captionCanvas, onCaptionFontsChanged } from '../lib/captions.js';
+import Icon, { IconButton } from './Icon.jsx';
+import { pointAt, refTo } from '../live.js';
 
 const api = window.cutline;
 const srcOf = (m) => api.media.url(m.proxy || m.path);
@@ -231,20 +233,24 @@ function Composition() {
   const drag = useRef(null);
   const sel = vis.find((L) => L.c.id === selection);
   const toProject = (e) => { const r = box.current.querySelector('.stage').getBoundingClientRect(); return { x: (e.clientX - r.left) / sk, y: (e.clientY - r.top) / sk }; };
+  const marking = editor.use((s) => s.marking), [area, setArea] = useState(null);
+  const inFrame = (pt) => ({ x: Math.max(0, Math.min(1, pt.x / W)), y: Math.max(0, Math.min(1, pt.y / H)) });
   function onDown(e) {
     if (e.button !== 0) return;
     const pt = toProject(e);
+    if (marking) { pause(); const f = inFrame(pt); drag.current = { mode: 'area', f }; setArea({ ...f, w: 0, h: 0 }); e.currentTarget.setPointerCapture(e.pointerId); return; }
     const hit = (e.target.dataset.handle && sel) || [...vis].reverse().find((L) => Math.abs(pt.x - L.cx) <= L.w / 2 && Math.abs(pt.y - L.cy) <= L.h / 2);
     if (!hit) { editor.set({ selection: null }); return; }
     if (hit.c.id !== selection) editor.set({ selection: hit.c.id });
     const tl = t - hit.c.start;
-    drag.current = { before: project, id: hit.c.id, pt, tl, x: hit.tf.x, y: hit.tf.y, scale: hit.tf.scale, mode: e.target.dataset.handle ? 'scale' : 'move', cx: hit.cx, cy: hit.cy, d0: Math.hypot(pt.x - hit.cx, pt.y - hit.cy) };
+    drag.current = { before: project, id: hit.c.id, pt, tl, x: hit.tf.x, y: hit.tf.y, scale: hit.tf.scale, mode: e.target.dataset.handle || 'move', rot: hit.tf.rotation, a0: Math.atan2(pt.y - hit.cy, pt.x - hit.cx), cx: hit.cx, cy: hit.cy, d0: Math.hypot(pt.x - hit.cx, pt.y - hit.cy) };
     e.currentTarget.setPointerCapture(e.pointerId);
   }
   function onMove(e) {
     const d = drag.current;
     if (!d) return;
     const pt = toProject(e);
+    if (d.mode === 'area') { const f = inFrame(pt); setArea({ x: Math.min(f.x, d.f.x), y: Math.min(f.y, d.f.y), w: Math.abs(f.x - d.f.x), h: Math.abs(f.y - d.f.y) }); return; }
     const p0 = d.before, clip = p0.clips.find((c) => c.id === d.id);
     let p = p0;
     if (d.mode === 'move') {
@@ -253,13 +259,29 @@ function Composition() {
       if (Math.abs(ny) < 8 / sk) ny = 0;
       p = setProp(p, clip, 'x', Math.round(nx), d.tl);
       p = setProp(p, p.clips.find((c) => c.id === d.id), 'y', Math.round(ny), d.tl);
+    } else if (d.mode === 'rotate') {
+      let r = d.rot + ((Math.atan2(pt.y - d.cy, pt.x - d.cx) - d.a0) * 180) / Math.PI;
+      r = ((r + 540) % 360) - 180;
+      const q = Math.round(r / 45) * 45;
+      p = setProp(p, clip, 'rotation', Math.abs(r - q) < 3 ? (q === -180 ? 180 : q) : Math.round(r * 10) / 10, d.tl);
     } else {
       const s = Math.max(0.05, (d.scale * Math.hypot(pt.x - d.cx, pt.y - d.cy)) / Math.max(1, d.d0));
       p = setProp(p, clip, 'scale', Math.round(s * 1000) / 1000, d.tl);
     }
     preview(p);
   }
-  function onUp() { if (drag.current) { commitFrom(drag.current.before); drag.current = null; } }
+  function onUp() {
+    const d = drag.current;
+    drag.current = null;
+    if (!d) return;
+    if (d.mode !== 'area') { commitFrom(d.before); return; }
+    editor.set({ marking: false });
+    // a click marks a small spot around the pointer
+    const a = area && area.w > 0.02 && area.h > 0.02 ? area : { x: Math.max(0, d.f.x - 0.06), y: Math.max(0, d.f.y - 0.06), w: 0.12, h: 0.12 };
+    const mx = (a.x + a.w / 2) * W, my = (a.y + a.h / 2) * H, on = [...vis].reverse().find((L) => Math.abs(mx - L.cx) <= L.w / 2 && Math.abs(my - L.cy) <= L.h / 2);
+    setArea(null);
+    pointAt(refTo.area(clock.get().t, a, on?.c.id));
+  }
   const wheelBefore = useRef(null), wheelTimer = useRef(0);
   function onWheel(e) {
     if (!sel) return;
@@ -289,27 +311,34 @@ function Composition() {
               return <audio key={key} ref={(el) => (el ? els.current.set(key, el) : els.current.delete(key))} data-clip={c.id} src={srcOf(m)} preload="auto" />;
             })}
           </div>
-          {sel && (
+          {sel && !playing && !marking && (
             <div className="sel-box" style={{ left: (sel.cx - sel.w / 2) * sk, top: (sel.cy - sel.h / 2) * sk, width: sel.w * sk, height: sel.h * sk, transform: `rotate(${sel.tf.rotation}deg)` }}>
-              <div className="handle" data-handle="1" />
+              {['tl', 'tr', 'bl', 'br'].map((k) => <div key={k} className={`handle ${k}`} data-handle="scale" />)}
+              <div className="handle rot" data-handle="rotate" title="Rotate" />
             </div>
           )}
+          {marking && <div className="mark-hint">Drag over the part you mean</div>}
+          {area && <div className="mark-area" style={{ left: area.x * size.w, top: area.y * size.h, width: area.w * size.w, height: area.h * size.h }} />}
         </div>
+        {sel && !playing && !marking && <button className="ask-here" style={{ left: `clamp(8px, calc(50% + ${Math.round((sel.cx - W / 2) * sk)}px), calc(100% - 70px))`, top: `clamp(8px, calc(50% + ${Math.round((sel.cy + sel.h / 2 - H / 2) * sk + 10)}px), calc(100% - 36px))` }} onClick={() => pointAt(refTo.clip(project, sel.c))} title="Ask the assistant about this (Ctrl+K)"><Icon name="sparkle" size={13} /> Ask</button>}
       </div>
       <div className="transport">
-        <button className="ghost" title="Back one frame (←)" onClick={() => step(-1)}>⏮</button>
-        <button className="play" title="Play / pause (Space)" onClick={toggle}>{playing ? '❚❚' : '▶'}</button>
-        <button className="ghost" title="Forward one frame (→)" onClick={() => step(1)}>⏭</button>
         <span className="time">{tc(t, fps)} <span className="dim">/ {tc(TL.projectDuration(project), fps)}</span></span>
-        <span className="grow" />
-        <button className={`ghost small${compare ? ' on' : ''}`} title="Hold to see the picture without colour, filters and effects"
-          onPointerDown={() => editor.set({ compare: true })} onPointerUp={() => editor.set({ compare: false })} onPointerLeave={() => compare && editor.set({ compare: false })}>◐ Before</button>
-        <select className="ratio" value={ratioOf(W, H)} title="Canvas size" onChange={(e) => setRatio(e.target.value)}>
-          {RATIOS.map(([k, n]) => <option key={k} value={k}>{n}</option>)}
-          {ratioOf(W, H) === 'custom' && <option value="custom">{W}×{H}</option>}
-        </select>
-        <span className="dim small">{W}×{H} · {fps} fps</span>
-        <button className="ghost" title="Full screen preview" onClick={() => box.current?.requestFullscreen?.()}>⛶</button>
+        <span className="mid">
+          <IconButton icon="back" title="Back one frame (←)" onClick={() => step(-1)} />
+          <IconButton icon={playing ? 'pause' : 'play'} className="play" size={18} title={playing ? 'Pause (Space)' : 'Play (Space)'} onClick={toggle} />
+          <IconButton icon="forward" title="Forward one frame (→)" onClick={() => step(1)} />
+        </span>
+        <span className="end">
+          <IconButton icon="area" title="Point at a part of the picture" on={marking} onClick={() => editor.set({ marking: !marking })} />
+          <IconButton icon="filters" title="Before: hold to see the picture without colour, filters and effects" on={compare}
+            onPointerDown={() => editor.set({ compare: true })} onPointerUp={() => editor.set({ compare: false })} onPointerLeave={() => compare && editor.set({ compare: false })} />
+          <select className="ratio quiet" value={ratioOf(W, H)} aria-label="Canvas size" title={`${W}×${H} at ${fps} frames a second`} onChange={(e) => setRatio(e.target.value)}>
+            {RATIOS.map(([k, n]) => <option key={k} value={k}>{n}</option>)}
+            {ratioOf(W, H) === 'custom' && <option value="custom">{W}×{H}</option>}
+          </select>
+          <IconButton icon="full" title="Full screen" onClick={() => box.current?.requestFullscreen?.()} />
+        </span>
       </div>
     </div>
   );
@@ -373,11 +402,11 @@ function SourceViewer({ mediaId }) {
         <b className="vname" title={m.path}>{m.name}</b>
         <span className="dim small">{m.width ? `${m.width}×${m.height}` : ''}{m.fps ? ` · ${Math.round(m.fps * 100) / 100} fps` : ''}{m.kind !== 'image' ? ` · ${tc(dur, fps)}` : ''}{m.codec ? ` · ${m.codec}` : ''}</span>
         <span className="grow" />
-        <button className="ghost" onClick={close} title="Back to the timeline (Esc)">✕ Timeline</button>
+        <button className="ghost" onClick={close} title="Back to the timeline (Esc)"><Icon name="close" size={14} /> Timeline</button>
       </div>
       <div className="preview-box viewer-box">
         {m.kind === 'video' && <video ref={el} src={srcOf(m)} className="viewer-media" preload="auto" crossOrigin="anonymous" playsInline onClick={play} />}
-        {m.kind === 'audio' && <div className="viewer-audio">{thumb ? <img src={thumb} alt="" /> : <div className="dim">♪</div>}<audio ref={el} src={srcOf(m)} preload="auto" /></div>}
+        {m.kind === 'audio' && <div className="viewer-audio">{thumb ? <img src={thumb} alt="" /> : <Icon name="audio" size={40} />}<audio ref={el} src={srcOf(m)} preload="auto" /></div>}
         {m.kind === 'image' && <img src={srcOf(m)} className="viewer-media" alt="" />}
       </div>
       {m.kind !== 'image' && (
@@ -396,9 +425,9 @@ function SourceViewer({ mediaId }) {
       )}
       <div className="transport">
         {m.kind !== 'image' && <>
-          <button className="ghost" title="Back one frame (←)" onClick={() => go(st.t - 1 / fps)}>⏮</button>
-          <button className="play" title="Play / pause (Space)" onClick={play}>{st.playing ? '❚❚' : '▶'}</button>
-          <button className="ghost" title="Forward one frame (→)" onClick={() => go(st.t + 1 / fps)}>⏭</button>
+          <IconButton icon="back" title="Back one frame (←)" onClick={() => go(st.t - 1 / fps)} />
+          <IconButton icon={st.playing ? 'pause' : 'play'} className="play" size={18} title="Play or pause (Space)" onClick={play} />
+          <IconButton icon="forward" title="Forward one frame (→)" onClick={() => go(st.t + 1 / fps)} />
           <span className="time">{tc(st.t, fps)}</span>
           <button className="ghost small" title="Mark in (I)" onClick={() => setInOut((s) => ({ ...s, in: st.t }))}>[ In{a != null ? ` ${tc(a, fps)}` : ''}</button>
           <button className="ghost small" title="Mark out (O)" onClick={() => setInOut((s) => ({ ...s, out: st.t }))}>Out{b != null ? ` ${tc(b, fps)}` : ''} ]</button>

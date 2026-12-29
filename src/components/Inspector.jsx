@@ -1,4 +1,4 @@
-// Properties of the selected clip. Each animatable property has a diamond: hollow = no keyframe
+// Properties of the selected clip. Each animatable property has a diamond: outlined = no keyframe
 // at the playhead (click to add one with the current value), filled = there is one (click to
 // remove it). Changing a value on a property that has keyframes sets a keyframe at the playhead.
 import { useState } from 'react';
@@ -9,9 +9,12 @@ import { flipSelection, canFlip, findBeats, clearMarkers } from '../actions.js';
 import { round, errText } from '../lib/format.js';
 import { EffectStack, TransitionBox, Slide } from './EffectsEditor.jsx';
 import CaptionInspector from './CaptionInspector.jsx';
+import { MotionFields } from './MotionPanel.jsx';
+import Icon, { IconButton } from './Icon.jsx';
+import { pointAt, refTo } from '../live.js';
 
 // tabs, as in CapCut: only the ones that apply to the selected clip are shown
-const TAB_LABEL = { text: 'Text', video: 'Video', audio: 'Audio', speed: 'Speed', effects: 'Effects' };
+const TAB_LABEL = { motion: 'Graphic', text: 'Text', video: 'Picture', audio: 'Audio', speed: 'Speed', effects: 'Effects' };
 
 const PROP_LABEL = { x: 'Position X', y: 'Position Y', scale: 'Scale', rotation: 'Rotation', opacity: 'Opacity' };
 const STEP = { x: 1, y: 1, scale: 0.01, rotation: 1, opacity: 0.01 };
@@ -35,7 +38,7 @@ export default function Inspector() {
   const id = editor.use((s) => s.selection);
   const t = clock.use((s) => s.t);
   const c = project.clips.find((x) => x.id === id);
-  if (!c) return <div className="inspector empty"><p>Select a clip on the timeline or in the preview to edit it.</p><p className="dim small">Tips: drag in the preview to move, drag the corner to scale, scroll to zoom. Add keyframes with the ◇ buttons to animate.</p></div>;
+  if (!c) return <div className="inspector empty empty-pane"><Icon name="pointer" size={26} /><b>Nothing selected</b><p>Click a clip on the timeline, or anything in the picture, to change it here.</p></div>;
 
   if (c.kind === 'caption') return <CaptionInspector clip={c} />;
   const fps = project.settings.fps;
@@ -63,7 +66,7 @@ export default function Inspector() {
   };
   const easeHere = Object.keys(c.keyframes || {}).map(kfAt).find(Boolean)?.ease || 'linear';
   const txt = c.text;
-  const setText = (patch) => upd({ text: { ...txt, ...patch }, ...(patch.content !== undefined ? { label: patch.content.replace(/\*/g, '').slice(0, 40) } : {}) });
+  const setText = (patch) => upd({ text: { ...txt, ...patch }, ...(patch.content !== undefined ? { label: patch.content.replace(/\*/g, '').replace(/\s+/g, ' ').slice(0, 40) } : {}) });
   const dur = TL.clipDuration(c);
   // no longer than what is left of the file
   const setDuration = (v) => {
@@ -78,21 +81,24 @@ export default function Inspector() {
     setListening(false);
   }
   const visual = c.kind !== 'audio' && c.kind !== 'effect';
-  const tabs = [txt && 'text', c.kind !== 'audio' && 'video', (c.kind === 'audio' || m?.hasAudio) && 'audio', m && m.kind !== 'image' && 'speed', c.kind !== 'audio' && 'effects'].filter(Boolean);
+  const tabs = [m?.motion && 'motion', txt && 'text', c.kind !== 'audio' && 'video', (c.kind === 'audio' || m?.hasAudio) && 'audio', m && m.kind !== 'image' && 'speed', c.kind !== 'audio' && 'effects'].filter(Boolean);
   const tab = tabs.includes(tabPick) ? tabPick : tabs[0];
 
   return (
     <div className="inspector">
       <div className="insp-head">
-        <span className={`badge b-${c.kind}`}>{c.kind}</span>
+        <span className={`badge b-${c.kind}`}>{m?.motion ? 'motion' : c.kind}</span>
         <input className="name" value={c.label || ''} placeholder={m?.name || 'Clip'} onChange={(e) => upd({ label: e.target.value })} onKeyDown={(e) => e.stopPropagation()} />
+        <IconButton icon="sparkle" title="Ask the assistant about this clip (Ctrl+K)" onClick={() => pointAt(refTo.clip(project, c))} />
       </div>
-      {m && <div className="dim small path" title={m.path}>{m.name}{m.missing ? ' — MISSING' : ''}{m.proxy ? '' : m.kind === 'video' ? ' · preview copy pending' : ''}</div>}
+      {m && <div className="dim small path" title={m.path}>{m.name}{m.missing ? ' · file missing' : ''}{m.proxy ? '' : m.kind === 'video' ? ' · preview copy pending' : ''}</div>}
       {tabs.length > 1 && (
         <div className="insp-tabs" role="tablist">
           {tabs.map((k) => <button key={k} role="tab" className={k === tab ? 'on' : ''} onClick={() => setTabPick(k)}>{TAB_LABEL[k]}</button>)}
         </div>
       )}
+
+      {tab === 'motion' && <MotionFields key={c.id} clip={c} media={m} />}
 
       {(tab === 'video' || tab === 'audio' || c.kind === 'effect') && (
         <section>
@@ -136,8 +142,8 @@ export default function Inspector() {
       {visual && tab === 'video' && (
         <section>
           <h4>Transform <span className="grow" />
-            <button className="tiny" title="Previous keyframe" onClick={() => jump(-1)}>◀◆</button>
-            <button className="tiny" title="Next keyframe" onClick={() => jump(1)}>◆▶</button>
+            <button className="tiny" title="Previous keyframe" onClick={() => jump(-1)}><Icon name="left" size={14} /></button>
+            <button className="tiny" title="Next keyframe" onClick={() => jump(1)}><Icon name="right" size={14} /></button>
           </h4>
           {!inside && <div className="dim small">Move the playhead over this clip to set keyframes.</div>}
           {TL.PROPS.map((prop) => {
@@ -146,7 +152,7 @@ export default function Inspector() {
               <label key={prop} className={animated ? 'animated' : ''}>
                 {PROP_LABEL[prop]}
                 <Num value={TL.valueAt(c, prop, Math.max(0, Math.min(dur, tl)))} step={STEP[prop]} onChange={(v) => setVal(prop, v)} suffix={prop === 'rotation' ? '°' : prop === 'scale' ? '×' : prop === 'opacity' ? '' : 'px'} />
-                <button className={`kfbtn${kfAt(prop) ? ' on' : ''}`} disabled={!inside} title={kfAt(prop) ? 'Remove keyframe here' : 'Add keyframe here'} onClick={() => toggleKf(prop)}>{kfAt(prop) ? '◆' : '◇'}</button>
+                <button className={`kfbtn${kfAt(prop) ? ' on' : ''}`} disabled={!inside} title={kfAt(prop) ? 'Remove keyframe here' : 'Add keyframe here'} onClick={() => toggleKf(prop)}><Icon name="key" size={13} fill={kfAt(prop) ? 'currentColor' : 'none'} /></button>
               </label>
             );
           })}
@@ -157,7 +163,7 @@ export default function Inspector() {
               </select>
             </label>
           )}
-          {canFlip(project, c) && <div className="row-btns"><button className={c.flip?.h ? 'on' : ''} aria-pressed={Boolean(c.flip?.h)} onClick={() => flipSelection('h')}>⇋ Mirror</button><button className={c.flip?.v ? 'on' : ''} aria-pressed={Boolean(c.flip?.v)} onClick={() => flipSelection('v')}>⥮ Upside down</button></div>}
+          {canFlip(project, c) && <div className="row-btns"><button className={c.flip?.h ? 'on' : ''} aria-pressed={Boolean(c.flip?.h)} onClick={() => flipSelection('h')}><Icon name="mirror" size={14} /> Mirror</button><button className={c.flip?.v ? 'on' : ''} aria-pressed={Boolean(c.flip?.v)} onClick={() => flipSelection('v')}><Icon name="flipv" size={14} /> Upside down</button></div>}
           <div className="row-btns">
             <button onClick={() => upd({ transform: { x: 0, y: 0, scale: 1, rotation: 0 }, opacity: 1, keyframes: {} })}>Reset transform</button>
             {allKf.length > 0 && <span className="dim small">{allKf.length} keyframe time(s)</span>}

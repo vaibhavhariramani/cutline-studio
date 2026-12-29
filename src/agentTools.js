@@ -1,7 +1,10 @@
 // What the assistant's tools do. Each call becomes one undoable change.
-import { editor, clock, commit, undo } from './store.js';
+import { editor, clock, commit, quiet, undo } from './store.js';
 import * as TL from '@cutline/engine';
-import { addMediaClip, addTextClip, importMedia, P, addEffect, patchEffect, removeEffect, setTransition, canFlip, duplicateClip, findBeats, findSilences, cutSilences, freezeFrame } from './actions.js';
+import { addMediaClip, addTextClip, importMedia, P, addEffect, patchEffect, removeEffect, setTransition, canFlip, duplicateClip, findBeats, findSilences, cutSilences, freezeFrame, captionClips, soundClips, speechClips, speechReady, cutTimes, makeMotion, editMotion, saveVersion } from './actions.js';
+import { PRESETS } from '@captioner/core';
+import { MOTION_TEMPLATES } from './lib/motionTemplates.js';
+import { agentSaw, personChanges, showChanges } from './live.js';
 import { EFFECTS, FILTERS, TRANSITIONS, effectLabel } from '@cutline/engine';
 import { seek, pause } from './playback.js';
 import { snapshot } from './components/Preview.jsx';
@@ -13,6 +16,7 @@ const summary = (p, c) => {
   if (c.kind === 'text') o.text = c.text.content;
   else if (c.kind === 'caption') { const s = (c.caption?.words || []).map((w) => w.text).join(' '); o.text = s.length > 300 ? `${s.slice(0, 300)}…` : s; }
   else { o.media = m?.name; o.in = r3(c.in); o.out = r3(c.out); }
+  if (m?.motion) o.motion_graphic = true;
   if (c.flip?.h || c.flip?.v) o.flip = { horizontal: Boolean(c.flip.h), vertical: Boolean(c.flip.v) };
   if (c.label && c.kind !== 'text') o.label = c.label;
   const k = Object.keys(c.keyframes || {}).filter((x) => c.keyframes[x].length);
@@ -113,7 +117,7 @@ const TOOLS = {
     if (label !== undefined) patch.label = label;
     if (c.kind === 'text') {
       const t = { ...c.text };
-      if (text !== undefined) { t.content = text; patch.label = text.replace(/\*/g, '').slice(0, 40); }
+      if (text !== undefined) { t.content = text; patch.label = text.replace(/\*/g, '').replace(/\s+/g, ' ').slice(0, 40); }
       if (size !== undefined) t.size = size;
       if (col !== undefined) t.color = col;
       if (accent !== undefined) t.accent = accent;
@@ -258,12 +262,83 @@ const TOOLS = {
     const image = await snapshot(Math.max(0, Math.min(TL.projectDuration(P()), time)));
     return { image, note: `Frame at ${r3(time)} s (${P().settings.width}x${P().settings.height} canvas, shown at 768 px wide).` };
   },
+  async add_captions({ clip_ids, skip_track_ids = [], language, roman, style }) {
+    if (!(await speechReady())) throw new Error('the speech engine is not installed; ask the person to open Captions in the library and press Install');
+    if (style && !PRESETS.some((x) => x.id === style)) throw new Error(`unknown caption style "${style}"; one of ${PRESETS.map((x) => x.id).join(', ')}`);
+    clip_ids?.forEach(need);
+    const p = P(), clips = (clip_ids ? soundClips(p).filter((c) => clip_ids.includes(c.id)) : speechClips(p)).filter((c) => !skip_track_ids.includes(c.trackId));
+    const r = await captionClips({ clips, language, script: roman ? 'roman' : 'auto', presetId: style });
+    return { caption_clip: r.clip.id, words: r.words, note: 'get_transcript has every word with its time' };
+  },
+  get_transcript({ from = 0, to = Infinity }) {
+    const p = P(), all = TL.transcript(p), words = all.filter((w) => w.end > from && w.start < to);
+    if (!all.length) return { words: [], note: 'there are no captions yet: add_captions listens to the speech and makes them' };
+    // [text, start, end] keeps an hour of speech readable
+    return { total: words.length, words: words.slice(0, 1500).map((w) => [w.text, r3(w.start), r3(w.end)]), next_from: words.length > 1500 ? r3(words[1500].start) : undefined,
+      fillers: words.filter((w) => w.filler).map((w) => ({ text: w.text, start: r3(w.start), end: r3(w.end) })), long_pauses: TL.wordPauses(words).map((r) => ({ start: r3(r.start), end: r3(r.end) })) };
+  },
+  cut_time({ ranges }) {
+    if (!ranges.length || ranges.some((r) => !(r?.end > r?.start))) throw new Error('each range needs a start before its end');
+    const r = cutTimes(ranges);
+    return { cuts: r.cuts, seconds_removed: r3(r.seconds), new_duration: r3(TL.projectDuration(P())), note: 'clip ids and times after the first cut have changed; read them again before using them' };
+  },
+  list_motion_templates: () => ({ templates: MOTION_TEMPLATES.map((t) => ({ id: t.id, name: t.name, about: t.about, default_duration: t.duration, fields: TL.motionFields(t.html) })) }),
+  async make_motion({ name, start, duration, template, html, values, track_id }) {
+    const r = await makeMotion({ name, start, duration, template, html, values, trackId: track_id });
+    return { added: summary(P(), r.clip), page_errors: r.problems?.length ? r.problems : undefined };
+  },
+  get_motion({ clip_id }) {
+    const m = TL.mediaOf(P(), need(clip_id).mediaId);
+    if (!m?.motion) throw new Error('that clip is not a motion graphic');
+    return { name: m.name, duration: m.motion.duration, fields: TL.motionFields(m.motion.html).map((f) => ({ ...f, value: m.motion.values?.[f.name] ?? f.value })), html: m.motion.html };
+  },
+  async edit_motion({ clip_id, values, html, duration }) {
+    need(clip_id);
+    const r = await editMotion(clip_id, { values, html, duration });
+    return { updated: summary(P(), r.clip), page_errors: r.problems?.length ? r.problems : undefined };
+  },
+  async save_version({ name }) { const v = await saveVersion(name); return { saved: v.name }; },
   undo() { return { undone: undo() }; },
 };
 
-export async function runTool(name, input) {
-  const fn = TOOLS[name];
+export const TOOL_LABEL = {
+  get_project: 'Read the project', list_clips: 'Looked at the clips', search_text: 'Searched the words', add_text: 'Added text', add_media: 'Added media', update_clip: 'Changed a clip', delete_clips: 'Deleted clips', split_clip: 'Split a clip',
+  set_keyframes: 'Set keyframes', punch_in: 'Added a zoom', add_track: 'Added a track', seek: 'Moved the playhead', get_frame: 'Looked at the picture', undo: 'Undid a change', list_library: 'Looked through the effects', add_effect: 'Added an effect', edit_effect: 'Changed an effect',
+  set_transition: 'Set a transition', remove_silences: 'Cut out silences', find_beats: 'Marked the beats', add_marker: 'Added a marker', freeze_frame: 'Froze a frame', duplicate_clip: 'Copied a clip', add_captions: 'Captioned the speech', get_transcript: 'Read what is said',
+  cut_time: 'Cut the timeline', list_motion_templates: 'Looked at motion graphics', make_motion: 'Made a motion graphic', get_motion: 'Read a motion graphic', edit_motion: 'Changed a motion graphic', save_version: 'Saved a version',
+};
+const SLOW = new Set(['add_captions', 'make_motion', 'edit_motion', 'remove_silences', 'find_beats', 'freeze_frame']);
+const STAY = new Set(['seek', 'get_frame', 'undo', 'find_beats', 'add_marker']);
+
+// What another agent does shows in the conversation too, under its name; one entry per stretch of work.
+async function outsideStep(client, step) {
+  let p = P(), last = p.chat?.at(-1);
+  if (!(last?.by === client && Date.now() - last.at < 180000)) {
+    const v = await saveVersion(`Before ${client}`, true).catch(() => null);
+    p = P(); last = null;
+    quiet({ ...p, chat: [...(p.chat || []), { role: 'assistant', by: client, text: '', steps: [step], from: Date.now(), at: Date.now(), version: v?.id }] });
+  } else quiet({ ...p, chat: [...p.chat.slice(0, -1), { ...last, steps: [...last.steps, step], at: Date.now() }] });
+}
+const steps = () => editor.get().steps || [];
+
+export async function runTool(name, input, client) {
+  const fn = Object.hasOwn(TOOLS, name) ? TOOLS[name] : null;
   if (!fn) throw new Error(`unknown tool ${name}`);
-  if (!P()) throw new Error('no project is open');
-  return fn(input || {});
+  if (!P()) throw new Error('no project is open in Cutline Studio; ask the person to open one');
+  const id = TL.uid('s'), label = TOOL_LABEL[name] || name;
+  if (client) await outsideStep(client, label);
+  const theirs = personChanges(), before = P();
+  editor.set({ steps: [...steps(), { id, label, client, running: true }], agentAt: client || 'assistant' });
+  const finish = (patch) => editor.set({ steps: steps().map((s) => (s.id === id ? { ...s, running: false, ...patch } : s)), agentAt: null });
+  let r;
+  try { r = await fn(input || {}); } catch (e) { finish({ failed: true }); throw e; }
+  const mine = showChanges(before, { follow: !STAY.has(name) });
+  agentSaw();
+  finish({ detail: mine.length ? mine[0].text.replace(/^(added|removed) /, '') + (mine.length > 1 ? ` and ${mine.length - 1} more` : '') : undefined });
+  const more = {};
+  if (theirs.length) more.person_changed = theirs.slice(0, 30);
+  // the person can edit while a slow tool works, so the agent is told everything that is different after it
+  if (SLOW.has(name) && mine.length) more.now_different = mine.slice(0, 40).map((c) => c.text);
+  if (!Object.keys(more).length || !r || typeof r !== 'object') return r;
+  return r.image ? { ...r, note: `${r.note} ${JSON.stringify(more)}` } : { ...r, ...more };
 }

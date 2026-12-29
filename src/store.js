@@ -19,7 +19,9 @@ function createStore(initial) {
 
 export const editor = createStore({
   project: null, path: null, past: [], future: [], selection: null, dirty: false,
-  modal: null, rightTab: 'inspector', busy: null, proxyQueue: null, toast: null, chatBusy: false,
+  modal: null, busy: null, proxyQueue: null, toast: null, chatBusy: false,
+  refs: [], steps: [], flash: null, stretch: null, ask: null, // see live.js and ChatPanel.jsx
+  libOpen: true, inspOpen: true, chatOpen: true, snap: true,
 });
 export const clock = createStore({ t: 0, playing: false });
 

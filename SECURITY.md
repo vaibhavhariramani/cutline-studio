@@ -11,7 +11,8 @@ Please do not open a public issue. Use
 include the version, your system, and the steps to reproduce the problem.
 
 Especially useful: ways for a project file, media file or web page to run code or read files it should not, ways to
-get at the stored API key, and ways around the captioner server's pairing.
+get at the stored API key, ways for a motion graphic's page to reach the network or your files, and ways around the secret of
+the connection for other agents or the captioner server's pairing.
 
 ## What to expect
 

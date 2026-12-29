@@ -39,6 +39,6 @@ Write interface text and comments in plain English. Never commit API keys, certi
 ## Releasing (maintainers)
 
 1. Set the version in `package.json`, and move the *Unreleased* notes under it in `CHANGELOG.md`.
-2. Merge, then tag: `git tag v0.3.0 && git push origin v0.3.0`.
+2. Merge, then tag: `git tag v0.4.0 && git push origin v0.4.0`.
 
 The tag builds the Windows installer, publishes the release and pushes the container image.
