@@ -39,7 +39,7 @@ export default function Watch({ path, picture, label, onOpen, name, ratio, auto 
     try {
       const r = await watchable(path, (f) => live() && setState({ busy: f }), live);
       if (live()) setState(r.file ? r : null);
-    } catch (e) { if (live()) setState({ error: clean(e) }); }
+    } catch (e) { if (live()) setState({ error: /ffmpeg failed/.test(e.message) ? 'This project could not be played. Open it to see its clips.' : clean(e), detail: clean(e) }); }
   }
   useEffect(() => { if (auto) play(); }, [auto, path]);
 
@@ -54,7 +54,7 @@ export default function Watch({ path, picture, label, onOpen, name, ratio, auto 
       ) : (
         <>
           <button className="watch-open" onClick={onOpen} disabled={!onOpen} aria-label={`Open ${name}`}>{picture ? <img src={picture} alt="" loading="lazy" /> : <span>{label}</span>}</button>
-          {state?.error && <span className="watch-note" role="alert">{state.error}</span>}
+          {state?.error && <span className="watch-note" role="alert" title={state.detail}>{state.error}</span>}
           {state?.busy !== undefined
             ? <button className="watch-play busy" style={{ '--p': `${Math.round(state.busy * 100)}%` }} title="Getting it ready to play. Click to stop" aria-label={`Getting ${name} ready, ${Math.round(state.busy * 100)}%. Stop`} onClick={() => stop.current()}><span>{Math.round(state.busy * 100)}%</span></button>
             : path && <button className="watch-play" title="Play" aria-label={`Play ${name}`} onClick={play}><Icon name="play" size={20} /></button>}

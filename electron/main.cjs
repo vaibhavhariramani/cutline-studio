@@ -497,9 +497,10 @@ function registerIpc() {
     // the preview copies are quicker to read than the originals, where they exist (see-through ones need the original)
     const source = (m) => (m.kind === 'video' && !m.alpha && m.proxy && fs.existsSync(m.proxy) ? m.proxy : null);
     try {
-      const make = (hw) => exportProject({ ...job, opts: { ...opts, quality: 'small', tempDir: dir, source, hw } });
-      // the graphics card reads 4K phone clips several times faster; without one that can, it is done the slow way
-      try { await make(true); } catch (e) { if (mine.signal.aborted) throw e; await make(false); }
+      // left behind when the app was closed halfway
+      for (const f of fs.readdirSync(dir)) if (f.startsWith('.cutline-export-') && Date.now() - fs.statSync(path.join(dir, f)).mtimeMs > 6 * 3600e3) fs.rmSync(path.join(dir, f), { recursive: true, force: true });
+      const r = await exportProject({ ...job, opts: { ...opts, quality: 'small', tempDir: dir, source, draft: true } });
+      for (const w of r.warnings) console.warn(w);
       for (const f of fs.readdirSync(dir)) if (/^watch-[0-9a-f]{16}\.mp4$/.test(f)) { try { fs.rmSync(path.join(dir, f)); } catch { /* still playing somewhere */ } }
       fs.renameSync(tmp, file);
       return { file, missing: gone.size };

@@ -9,6 +9,7 @@ and versions follow [Semantic Versioning](https://semver.org/).
 
 - **Green screen.** A new effect makes a green, blue or other plain background see-through, with the colour picked from the picture. The preview and the export do the same sums. It comes across from CapCut and goes back to it.
 - **Play from Home.** Every project's picture has a play button that plays it in place, without opening it. The first time takes a moment while a small video is made; after that it starts at once until the project changes.
+- **Fix:** one damaged sound file stopped a whole export. Its readable parts are now used, or it is left out with a note.
 
 ## [0.5.0] - 2026-12-29
 

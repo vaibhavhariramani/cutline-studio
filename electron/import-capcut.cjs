@@ -224,7 +224,7 @@ function convertDraft(draft, { name, resolve = (p) => p, now = new Date() } = {}
         }
         if (cl.flip?.horizontal || cl.flip?.vertical) c.flip = { ...(cl.flip.horizontal ? { h: true } : {}), ...(cl.flip.vertical ? { v: true } : {}) };
         const effects = fxOf(refs, s.enable_adjust !== false), chroma = refs.find((r) => r.k === 'chromas')?.m;
-        if (chroma?.color) effects.unshift({ id: id('fx'), type: 'key', on: true, strength: 1, params: { color: chroma.color.slice(0, 7), amount: r4(chroma.intensity_value ?? 0.2), smooth: r4(chroma.edge_smooth_value || 0), spill: r4(chroma.spill_value || 0) } });
+        if (chroma?.color) effects.unshift({ id: id('fx'), type: 'key', on: true, strength: 1, params: keyParams(chroma) });
         if (effects.length) c.effects = effects;
 
         if (open) { // a compound clip: its contents, in place
@@ -411,6 +411,13 @@ function timelinesOf(dir) {
   return list.map((t) => ({ ...t, modified: mtime(t.file) }));
 }
 
+// CapCut's chroma key as a Green screen effect. CapCut clears a coloured screen fully even at a low strength (compared with
+// finished CapCut exports), so a colour starts where Cutline does too. Black, white and grey go by brightness and keep their strength.
+function keyParams(chroma) {
+  const color = chroma.color.slice(0, 7), n = [1, 3, 5].map((i) => parseInt(color.slice(i, i + 2), 16) || 0), hue = Math.max(...n) - Math.min(...n) > 40;
+  return { color, amount: r4(Math.max(hue ? 0.7 : 0, chroma.intensity_value ?? 0.2)), smooth: r4(Math.max(hue ? 0.2 : 0, chroma.edge_smooth_value || 0)), spill: r4(chroma.spill_value || 0) };
+}
+
 const manifestFile = (out) => path.join(out, 'capcut-import.json');
 const readManifest = (out) => { try { return readJson(manifestFile(out)); } catch { return {}; } };
 // opening a project saves it too (previews, zoom), so what counts as the person's own work is a change to its timeline
@@ -434,8 +441,11 @@ function listDrafts({ root = defaultRoot(), out }) {
   }).filter((d) => d.timelines.length).sort((a, b) => b.modified - a.modified);
 }
 
-// imported before Cutline had green screen: such a project is made again, unless it was edited here
-const outdated = (e) => (e?.notes || []).some((n) => n.startsWith('chroma key left out')) && !editedSince(e);
+// Imported before green screen came across, or with a weaker one: such a project is made again, unless it was edited here.
+// REV goes up when the import of something changes for projects that are already here.
+const REV = 2;
+const hasKey = (file) => { try { return readJson(file).clips.some((c) => c.effects?.some((x) => x.type === 'key')); } catch { return false; } };
+const outdated = (e) => Boolean(e?.file) && e.rev !== REV && ((e.notes || []).some((n) => n.startsWith('chroma key left out')) || hasKey(e.file)) && !editedSince(e);
 
 /** Imports drafts (all of them without `names`). Unchanged ones are skipped, ones edited here since are left alone. */
 async function importDrafts({ root = defaultRoot(), out, names: only, places, onProgress, signal }) {
@@ -452,7 +462,7 @@ async function importDrafts({ root = defaultRoot(), out, names: only, places, on
     for (const t of timelinesOf(d.dir)) {
       const key = `${d.name}|${t.id}`, old = man[key], there = old?.file && fs.existsSync(old.file);
       const name = t.name && t.name !== d.name ? `${d.name} - ${t.name}` : d.name;
-      if (old && t.modified <= old.source && (there || old.empty) && !(there && outdated(old))) { if (old.empty) result.empty++; else { if (!old.mark && !editedSince(old)) old.mark = editMark(readJson(old.file)); result.unchanged++; result.files.push(old.file); } continue; }
+      if (old && t.modified <= old.source && (there || old.empty) && !(there && outdated(old))) { if (old.empty) result.empty++; else { old.rev = REV; if (!old.mark && !editedSince(old)) old.mark = editMark(readJson(old.file)); result.unchanged++; result.files.push(old.file); } continue; }
       if (there && editedSince(old)) { result.kept.push(name); result.files.push(old.file); continue; }
       try {
         const { project, notes } = convertDraft(readJson(t.file), { name, resolve: (p) => find(p, d.dir) });
@@ -467,7 +477,7 @@ async function importDrafts({ root = defaultRoot(), out, names: only, places, on
         for (let i = 2; !there && fs.existsSync(file); i++) file = path.join(dir, `${safeName(name).slice(0, 110)} (${i}).cutline`);
         fs.writeFileSync(file + '.tmp', JSON.stringify(project));
         fs.renameSync(file + '.tmp', file);
-        man[key] = { file, source: t.modified, at: Date.now(), mark: editMark(project), notes, missing, media: project.media.length };
+        man[key] = { file, rev: REV, source: t.modified, at: Date.now(), mark: editMark(project), notes, missing, media: project.media.length };
         result[there ? 'updated' : 'imported']++;
         result.files.push(file);
       } catch (e) { result.failed.push({ name, error: String(e.message || e) }); }
