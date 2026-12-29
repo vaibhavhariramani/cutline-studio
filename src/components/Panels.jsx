@@ -294,7 +294,7 @@ export function ExportModal({ close }) {
     try {
       // captions are drawn here, by the same engine as the preview, at the export size
       const captions = project.tracks.some((x) => x.kind === 'caption') ? await captionLayers(project, { width: opts.width, height: opts.height, fps: S.fps, range: opts.range, onProgress: (f) => setProg({ stage: 'Drawing captions', fraction: f }) }) : null;
-      const r = await api.exporter.start({ project, projectPath: path, texts: textBitmaps(project), luts: await exportLuts(project), plan: exportPlan(project), captions: captions?.layers.length ? captions : null, out, opts });
+      const r = await api.exporter.start({ project, projectPath: path, texts: await textBitmaps(project), luts: await exportLuts(project), plan: exportPlan(project), captions: captions?.layers.length ? captions : null, out, opts });
       setDone(r);
     }
     catch (e) { setErr(String(e.message || e).replace(/^Error invoking remote method '[^']+': (Error: )?/, '')); }

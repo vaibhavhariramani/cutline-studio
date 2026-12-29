@@ -5,6 +5,16 @@ and versions follow [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
+## [0.5.0]
+
+- **Bring your CapCut projects in.** The Home page has a new *CapCut projects* tab that lists the drafts CapCut keeps on this computer and turns each timeline into a Cutline project: clips, cuts, speeds, positions, zooms, text, captions, sound and the transitions Cutline has. CapCut's own files are only read.
+- Importing again brings in what changed in CapCut and leaves alone any project you have edited in Cutline since.
+- Compound clips are opened up into their parts, and footage that moved to another drive is looked for by its folder and name.
+- Each project lists what could not come across, such as masks, stickers and text templates.
+- `node scripts/import-capcut.cjs <folder>` does the same from a terminal.
+- Text uses its own font as soon as that has loaded. The first frames, and sometimes an export could show a stand-in font.
+- Text can carry its own line spacing (`lineHeight`), which is kept when a project is sent to CapCut.
+
 ## [0.4.0] - 2026-12-29
 
 ### Added
@@ -60,6 +70,7 @@ and versions follow [Semantic Versioning](https://semver.org/).
 
 - First version: timeline, keyframes, effects, transitions, assistant and MP4 export.
 
-[Unreleased]: https://github.com/vaibhavhariramani/cutline-studio/compare/v0.4.0...HEAD
+[Unreleased]: https://github.com/vaibhavhariramani/cutline-studio/compare/v0.5.0...HEAD
+[0.5.0]: https://github.com/vaibhavhariramani/cutline-studio/compare/v0.4.0...v0.5.0
 [0.4.0]: https://github.com/vaibhavhariramani/cutline-studio/compare/v0.3.0...v0.4.0
 [0.3.0]: https://github.com/vaibhavhariramani/cutline-studio/releases/tag/v0.3.0

@@ -181,6 +181,7 @@ window.cutline = {
   },
   handoff: { available: async () => ({ capcut: true, resolve: true }), start: async () => desktopOnly('Sending to other editors works'), cancel: async () => {}, launch: async () => desktopOnly('Other editors are opened'), installResolveScript: async () => {} },
   exporter: { choose: async () => desktopOnly('Videos are exported'), start: async () => {}, cancel: async () => {} },
+  capcut: { list: async () => ({ found: false, drafts: [] }), import: async () => desktopOnly('Importing from CapCut works'), cancel: async () => {} },
   scan: { last: async () => null, start: async () => desktopOnly('The scan works'), cancel: async () => {} },
   shell: { reveal: async () => {}, open: async () => {} },
   agent,

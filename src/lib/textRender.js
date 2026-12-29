@@ -2,6 +2,15 @@
 // and handed to the exporter, so what you see is what you get.
 // Words wrapped in *asterisks* are drawn in the accent colour.
 const cache = new Map();
+const fontOf = (style, size) => `${style.weight || 700} ${size}px "${style.font || 'Segoe UI'}", "Segoe UI", Arial, sans-serif`;
+// a font that finishes loading changes how text already drawn should look
+if (typeof document !== 'undefined') document.fonts?.addEventListener?.('loadingdone', () => cache.clear());
+// wait for the bundled fonts these texts use (before an export, where nothing is drawn again)
+export async function loadTextFonts(styles) {
+  if (typeof document === 'undefined' || !document.fonts) return;
+  await Promise.all(styles.map((s) => document.fonts.load(fontOf(s, 20), s.content || 'A').catch(() => {})));
+  cache.clear();
+}
 
 function tokens(content) {
   const out = [];
@@ -22,7 +31,7 @@ export function renderText(style, scale, canvasW) {
   const key = JSON.stringify([style, scale, canvasW]);
   if (cache.has(key)) return cache.get(key);
   const size = (style.size || 64) * scale;
-  const font = `${style.weight || 700} ${size}px "${style.font || 'Segoe UI'}", "Segoe UI", Arial, sans-serif`;
+  const font = fontOf(style, size);
   const c = document.createElement('canvas');
   const g = c.getContext('2d');
   g.font = font;
@@ -40,7 +49,7 @@ export function renderText(style, scale, canvasW) {
     }
     lines.push({ words: cur, w });
   }
-  const lineH = size * 1.18;
+  const lineH = size * (style.lineHeight || 1.18);
   const stroke = style.stroke && style.strokeWidth ? style.strokeWidth * scale : 0;
   const padX = style.bg ? size * 0.45 : stroke + size * 0.1, padY = style.bg ? size * 0.28 : stroke + size * 0.1;
   const textW = Math.max(1, ...lines.map((l) => l.w));

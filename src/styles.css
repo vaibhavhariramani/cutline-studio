@@ -360,3 +360,5 @@ kbd { background: var(--panel2); border: 1px solid var(--line); border-radius: 4
 @container (max-width: 460px) { .transport .ratio, .transport .time .dim { display: none; } .transport { padding-inline: 6px; } }
 @media (max-width: 1240px) { .bar-btn:not(.primary) { font-size: 0; gap: 0; padding: 3px 7px; } .lib-rail .ib { width: 25px; } }
 @media (prefers-reduced-motion: reduce) { .clip.flash { animation: none; box-shadow: 0 0 0 2px var(--accent); } .tr-ico b { animation: none; } }
+.row-item.cc { grid-template-columns: 40px minmax(0, 1fr) auto; } .row-item.cc img, .cc-none { width: 40px; height: 40px; object-fit: cover; border-radius: 6px; background: var(--line); }
+.cc-more { padding: 8px 12px 10px 64px; display: grid; gap: 6px; } .cc-more ul { margin: 4px 0; padding-left: 18px; }

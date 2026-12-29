@@ -7,6 +7,8 @@ const store = require('./store.cjs');
 const { mediaEntry, ProxyQueue, ThumbQueue } = require('./media.cjs');
 const { importReel, isReel } = require('./import-reel.cjs');
 const { importPipeline } = require('./import-pipeline.cjs');
+const capcut = require('./import-capcut.cjs');
+const { probeAsync } = require('./tools.cjs');
 const { exportProject } = require('./export.cjs');
 const { Agent, MODELS, TOOLS, GUIDE, validate } = require('./agent.cjs');
 const mcp = require('./mcp.cjs');
@@ -71,6 +73,22 @@ function readProject(p) {
   }
   return project;
 }
+// media that came in from another editor's project file is looked at here, the first time it is needed
+async function probeNew(project) {
+  const todo = project.media.filter((m) => m.unprobed && !m.missing);
+  if (!todo.length) return;
+  send('busy', { text: `Reading ${todo.length} media file${todo.length > 1 ? 's' : ''}…` });
+  const next = async () => {
+    for (let m; (m = todo.shift());) {
+      try {
+        const f = await probeAsync(m.path);
+        delete m.unprobed;
+        Object.assign(m, m.kind === 'audio' ? { duration: f.duration || m.duration, codec: f.codec, hasAudio: f.hasAudio } : { ...f, kind: m.kind });
+      } catch { /* unreadable: it keeps what the other editor wrote */ }
+    }
+  };
+  try { await Promise.all([next(), next(), next(), next()]); } finally { send('busy', null); }
+}
 function writeProject(p, project) {
   // media paths are also stored relative to the project file (format 2), so the folder can move
   const dir = path.dirname(p);
@@ -112,6 +130,7 @@ function createWindow() {
       { label: 'Home', accelerator: 'CmdOrCtrl+H', click: () => send('menu', 'home') },
       { label: 'New project…', accelerator: 'CmdOrCtrl+N', click: () => send('menu', 'new') },
       { label: 'Open project…', accelerator: 'CmdOrCtrl+O', click: () => send('menu', 'open') },
+      { label: 'Import CapCut projects…', click: () => send('menu', 'import-capcut') },
       { label: 'Import talking-head project…', click: () => send('menu', 'import-pipeline') },
       { label: 'Open Hyperframes project…', click: () => send('menu', 'open-hyperframes') },
       { label: 'Import media…', accelerator: 'CmdOrCtrl+I', click: () => send('menu', 'import-media') },
@@ -191,10 +210,10 @@ function registerIpc() {
   ipcMain.handle('settings:set', (_, patch) => { const allowed = {}; if (MODELS[patch.model]) allowed.model = patch.model; if (['low', 'medium', 'high', 'xhigh', 'max'].includes(patch.effort)) allowed.effort = patch.effort; store.write(allowed); return store.publicSettings(); });
   ipcMain.handle('apikey:set', (_, key) => { const k = String(key || '').trim(); if (k && !/^sk-ant-/.test(k)) throw new Error('That does not look like an Anthropic API key (they start with sk-ant-).'); store.setApiKey(k || null); return store.publicSettings(); });
 
-  ipcMain.handle('project:last', () => {
+  ipcMain.handle('project:last', async () => {
     const p = store.read().lastProject;
     if (!p || !fs.existsSync(p)) return null;
-    try { return { path: p, project: readProject(p) }; } catch { return null; }
+    try { const project = readProject(p); await probeNew(project); return { path: p, project }; } catch { return null; }
   });
   ipcMain.handle('project:open', async (_, p) => {
     if (!p) {
@@ -203,6 +222,7 @@ function registerIpc() {
       p = r.filePaths[0];
     }
     const project = readProject(p);
+    await probeNew(project);
     store.addRecent(p);
     proxies.add(project.media.filter((m) => !m.missing && !(m.proxy && fs.existsSync(m.proxy))), cacheDirFor(p));
     return { path: p, project };
@@ -291,6 +311,17 @@ function registerIpc() {
     const r = await dialog.showOpenDialog(win, { title: 'Choose the rendered video', defaultPath: dir, properties: ['openFile'], filters: [{ name: 'Video', extensions: ['mp4', 'mov', 'webm', 'm4v', 'mkv'] }] });
     return r.canceled ? null : r.filePaths[0];
   });
+  // CapCut drafts, imported next to each other in Documents
+  const capcutOut = () => store.read().capcutOut || path.join(app.getPath('documents'), 'Cutline', 'CapCut');
+  let capcutAbort = null;
+  const capcutList = () => ({ out: capcutOut(), found: fs.existsSync(capcut.defaultRoot()), drafts: capcut.listDrafts({ out: capcutOut() }) });
+  ipcMain.handle('capcut:list', capcutList);
+  ipcMain.handle('capcut:import', async (_, names) => {
+    if (capcutAbort) return null;
+    capcutAbort = new AbortController();
+    try { const r = await capcut.importDrafts({ out: capcutOut(), names, signal: capcutAbort.signal, onProgress: (p) => send('capcut:progress', p) }); return { ...r, list: capcutList() }; } finally { capcutAbort = null; }
+  });
+  ipcMain.handle('capcut:cancel', () => capcutAbort?.abort());
   let scanAbort = null;
   ipcMain.handle('scan:last', () => store.read().scan || null);
   ipcMain.handle('scan:start', async () => {

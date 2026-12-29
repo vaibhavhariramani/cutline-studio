@@ -1,7 +1,7 @@
 // Editor commands used by the menus, the keyboard, the panels and the assistant.
 import { editor, clock, commit, quiet, toast } from './store.js';
 import * as TL from '@cutline/engine';
-import { renderText } from './lib/textRender.js';
+import { renderText, loadTextFonts } from './lib/textRender.js';
 import { pause } from './playback.js';
 import { snapshot } from './components/Preview.jsx';
 import { newEffect, effectLabel, transitionById, toCube, colourKey, pictureFx, WHIP_SIGMA } from '@cutline/engine';
@@ -282,7 +282,8 @@ export function cutSilences({ ranges, cutTracks, of }) {
 }
 
 // text bitmaps for the exporter
-export function textBitmaps(project) {
+export async function textBitmaps(project) {
+  await loadTextFonts(project.clips.filter((c) => c.kind === 'text').map((c) => c.text));
   const out = {};
   for (const c of project.clips) if (c.kind === 'text') {
     const b = renderText(c.text, TL.textScale(project), project.settings.width);

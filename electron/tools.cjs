@@ -1,16 +1,20 @@
 // Locates the bundled ffmpeg / ffprobe. In a packaged app they are unpacked from the asar archive.
 const path = require('node:path');
 const fs = require('node:fs');
-const { spawn, spawnSync } = require('node:child_process');
+const { spawn, spawnSync, execFile } = require('node:child_process');
 
 const unpacked = (p) => p.replace(/app\.asar([\\/])/, 'app.asar.unpacked$1');
 const ffmpeg = unpacked(require('ffmpeg-static'));
 const ffprobe = unpacked(require('ffprobe-static').path);
 
+const PROBE = ['-v', 'error', '-show_entries', 'stream=index,codec_type,codec_name,width,height,r_frame_rate,pix_fmt:stream_tags=alpha_mode:format=duration', '-of', 'json'];
 function probe(file) {
-  const r = spawnSync(ffprobe, ['-v', 'error', '-show_entries', 'stream=index,codec_type,codec_name,width,height,r_frame_rate,pix_fmt:stream_tags=alpha_mode:format=duration', '-of', 'json', file], { encoding: 'utf8', windowsHide: true });
+  const r = spawnSync(ffprobe, [...PROBE, file], { encoding: 'utf8', windowsHide: true });
   if (r.status !== 0) throw new Error(`Cannot read ${path.basename(file)}: ${(r.stderr || '').trim().split('\n').pop()}`);
-  const j = JSON.parse(r.stdout);
+  return facts(file, JSON.parse(r.stdout));
+}
+const probeAsync = (file) => new Promise((resolve, reject) => execFile(ffprobe, [...PROBE, file], { encoding: 'utf8', windowsHide: true, timeout: 60000 }, (e, out) => { try { if (e) throw e; resolve(facts(file, JSON.parse(out))); } catch (x) { reject(x); } }));
+function facts(file, j) {
   const v = j.streams.find((s) => s.codec_type === 'video'), a = j.streams.find((s) => s.codec_type === 'audio');
   const ext = path.extname(file).toLowerCase();
   const image = ['.png', '.jpg', '.jpeg', '.webp', '.bmp', '.gif'].includes(ext);
@@ -41,4 +45,4 @@ function run(args, { onProgress, signal } = {}) {
   });
 }
 
-module.exports = { ffmpeg, ffprobe, probe, run, exists: (f) => { try { return fs.statSync(f).isFile(); } catch { return false; } } };
+module.exports = { ffmpeg, ffprobe, probe, probeAsync, run, exists: (f) => { try { return fs.statSync(f).isFile(); } catch { return false; } } };

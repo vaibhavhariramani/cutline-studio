@@ -146,7 +146,7 @@ function textMaterial(style, scale, fontFile) {
     ...(stroke ? { strokes: [{ content: { render_type: 'solid', solid: { alpha: stroke.alpha, color: stroke.color } }, width: stroke.width }] } : {}),
   }));
   return {
-    id: uid(), name: '', type: 'text', content: JSON.stringify({ text: plain, styles }), base_content: '', global_alpha: 1, layer_weight: 1, letter_spacing: 0, line_spacing: 0.02,
+    id: uid(), name: '', type: 'text', content: JSON.stringify({ text: plain, styles }), base_content: '', global_alpha: 1, layer_weight: 1, letter_spacing: 0, line_spacing: style.lineHeight ? Math.round((style.lineHeight - 1) * 1e4) / 1e4 : 0.02,
     has_shadow: Boolean(style.shadow), shadow_color: style.shadow ? '#000000' : '', shadow_alpha: 0.45, shadow_smoothing: 0.45, shadow_distance: 5, shadow_point: { x: 0.6363961030678928, y: -0.6363961030678928 }, shadow_angle: -45,
     border_alpha: stroke ? stroke.alpha : 1, border_color: stroke ? style.stroke.slice(0, 7) : '', border_width: stroke ? stroke.width : 0.08, border_mode: 0,
     style_name: '', text_color: (style.color || '#ffffff').slice(0, 7), text_alpha: 1, font_name: '', font_title: 'none', font_size: size, font_path: font.path, font_id: '', font_resource_id: '',

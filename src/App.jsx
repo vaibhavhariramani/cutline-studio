@@ -71,7 +71,7 @@ export default function App() {
       api.on('menu', (cmd) => {
         const has = Boolean(editor.get().project);
         if (cmd === 'home') { if (has) goHome(); }
-        else if (cmd === 'new') newProject(); else if (cmd === 'open') openProject(); else if (cmd === 'import-pipeline') importPipeline(); else if (cmd === 'open-hyperframes') openHyperframes();
+        else if (cmd === 'new') newProject(); else if (cmd === 'open') openProject(); else if (cmd === 'import-capcut') { editor.set({ homeTab: 'capcut' }); if (has) goHome(); } else if (cmd === 'import-pipeline') importPipeline(); else if (cmd === 'open-hyperframes') openHyperframes();
         else if (cmd === 'settings') editor.set({ modal: { type: 'settings' } }); else if (cmd === 'shortcuts') editor.set({ modal: { type: 'shortcuts' } });
         else if (!has) return;
         else if (cmd === 'import-media') importMedia(); else if (cmd === 'save') saveThumb().then(save).then(() => toast('Saved'));
