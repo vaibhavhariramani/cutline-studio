@@ -8,6 +8,8 @@
 // both show the same colours. Strength mixes each colour effect with the picture it was given.
 // Picture effects (blur, RGB split, vignette, …) run after the colour, in list order; their
 // strength scales the effect's amount. Sizes are in project pixels.
+// Green screen (the 'key' group) makes one colour see-through. It looks at the colours as they were filmed, so it
+// always runs first. preview: lib/gl.js; export: keyFilter in electron/export.cjs; both follow keyOf and keyAlpha here.
 // Effect clips (on an effect track) apply their effects to everything on the tracks below.
 
 const clamp01 = (x) => (x < 0 ? 0 : x > 1 ? 1 : x);
@@ -100,6 +102,14 @@ export const EFFECTS = {
   grain: { name: 'Film grain', group: 'picture', icon: '░', params: [{ k: 'amount', label: 'Amount', min: 0, max: 50, step: 0.5, def: 8 }] },
   sharpen: { name: 'Sharpen', group: 'picture', icon: '◆', params: [{ k: 'amount', label: 'Amount', min: 0, max: 3, step: 0.05, def: 0.6 }] },
   glow: { name: 'Glow', group: 'picture', icon: '✺', strength: 0.5, params: [{ k: 'radius', label: 'Radius', min: 2, max: 80, step: 1, def: 24, unit: 'px' }] },
+};
+EFFECTS.key = {
+  name: 'Green screen', group: 'key', icon: '▣', params: [
+    { k: 'color', label: 'Colour to remove', type: 'color', def: '#00ff00' },
+    { k: 'amount', label: 'Amount', min: 0, max: 1, step: 0.01, def: 0.4 },
+    { k: 'smooth', label: 'Soft edge', min: 0, max: 1, step: 0.01, def: 0.2 },
+    { k: 'spill', label: 'Remove colour cast', min: 0, max: 1, step: 0.01, def: 0.5 },
+  ],
 };
 export const EFFECT_TYPES = Object.keys(EFFECTS);
 
@@ -206,6 +216,23 @@ export function pictureFx(effects) {
     out.push({ type: e.type, amount, dir: p.dir || 'h' });
   }
   return out;
+}
+// the clip's green screen as numbers, or null. A strong colour is told apart by its hue and saturation only (distance in
+// the UV plane, so shadows on the screen go too); black, white and grey have none, so those go by plain RGB distance.
+const uvOf = (c) => [-0.168736 * c[0] - 0.331264 * c[1] + 0.5 * c[2], 0.5 * c[0] - 0.418688 * c[1] - 0.081312 * c[2]];
+export function keyOf(effects) {
+  const e = (effects || []).find((x) => isOn(x) && x.type === 'key');
+  if (!e) return null;
+  const p = e.params || {}, q = (k) => clamp01(p[k] ?? EFFECTS.key.params.find((x) => x.k === k).def);
+  const rgb = hexToRgb(p.color || '#00ff00'), uv = uvOf(rgb), far = Math.hypot(...uv) / Math.SQRT2, hue = far > 0.09;
+  // for a hue the reach stops short of grey, so neutral colours and skin always stay
+  const sim = hue ? far * (0.16 + 0.68 * q('amount')) : 0.03 + 0.4 * q('amount');
+  return { mode: hue ? 'hue' : 'rgb', rgb, uv, sim, blend: (hue ? far : 0.4) * (0.02 + 0.3 * q('smooth')), spill: hue && rgb[0] < Math.max(rgb[1], rgb[2]) ? q('spill') : 0, spillOf: rgb[1] >= rgb[2] ? 'green' : 'blue' };
+}
+// how much of a colour stays, 0 to 1
+export function keyAlpha(k, c) {
+  const d = k.mode === 'hue' ? Math.hypot(...uvOf(c).map((x, i) => x - k.uv[i])) / Math.SQRT2 : Math.hypot(...c.map((x, i) => x - k.rgb[i])) / Math.sqrt(3);
+  return clamp01((d - k.sim) / k.blend);
 }
 export const hasFx = (effects) => (effects || []).some(isOn);
 

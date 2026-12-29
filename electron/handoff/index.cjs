@@ -81,6 +81,7 @@ async function handoff({ target, project, projectPath, texts, luts, plan, opts =
   }
   const effectClips = project.clips.filter((c) => c.kind === 'effect');
   if (effectClips.length) notes.push(opts.bake ? `${effectClips.length} effect clip(s) were baked into the clips under them.` : `${effectClips.length} effect clip(s) were left out (effect tracks have no equivalent).`);
+  if (target !== 'capcut' && project.clips.some((c) => plan.key?.[c.id])) notes.push('Green screen was left out: add Resolve\'s own keyer to those clips.');
   const textScale = (project.settings.textRef === 'short' ? Math.min(project.settings.width, project.settings.height) : project.settings.height) / 1080;
   const cover = path.join(path.dirname(projectPath), path.basename(projectPath, '.cutline') + '.cutline-cache', 'thumb.jpg');
 
@@ -90,7 +91,7 @@ async function handoff({ target, project, projectPath, texts, luts, plan, opts =
     const fontsById = {};
     for (const c of project.clips) if (c.kind === 'text') fontsById[c.id] = fontFile(c.text?.font, c.text?.weight);
     const { draft, duration, notes: n2 } = capcut.buildDraft({
-      project: { ...project, __windows: plan.windows || [] }, media, fonts: fontsById, transitions: capcut.knownTransitions(root), version: capcut.localVersion(root), name, textScale,
+      project: { ...project, __windows: plan.windows || [] }, media, fonts: fontsById, transitions: capcut.knownTransitions(root), chromaPath: capcut.chromaPath(), version: capcut.localVersion(root), name, textScale,
     });
     const files = [...new Map(Object.values(media).map((f) => [f.path, f])).values()];
     const w = capcut.writeDraft({ root, name: `${name} (Cutline)`, draft, duration, coverFile: cover, mediaFiles: files });

@@ -2,18 +2,20 @@
 import { useEffect, useMemo, useState } from 'react';
 import { toast } from '../store.js';
 import { openProject } from '../actions.js';
+import Watch from './Watch.jsx';
 
 const api = window.cutline;
-const STATE = { new: 'Not imported', changed: 'Changed in CapCut', done: 'Imported', empty: 'Empty' };
+const STATE = { new: 'Not imported', changed: 'Changed in CapCut', better: 'Imported; green screen can be added', done: 'Imported', empty: 'Empty' };
+const TODO = new Set(['new', 'changed', 'better']);
 const plural = (n, w) => `${n} ${w}${n === 1 ? '' : 's'}`;
 
 export default function CapCutDrafts({ when }) {
   const [data, setData] = useState(null), [progress, setProgress] = useState(null), [result, setResult] = useState(null);
-  const [filter, setFilter] = useState(''), [open, setOpen] = useState(null);
+  const [filter, setFilter] = useState(''), [open, setOpen] = useState(null), [show, setShow] = useState({});
   useEffect(() => { api.capcut.list().then(setData, (e) => toast(String(e.message || e), 'error')); }, []);
   useEffect(() => api.on('capcut:progress', (p) => setProgress(p.finished ? null : p)), []);
   const drafts = useMemo(() => (data?.drafts || []).filter((d) => !filter || [d.name, ...d.timelines.map((t) => t.name)].join(' ').toLowerCase().includes(filter.toLowerCase())), [data, filter]);
-  const waiting = (data?.drafts || []).flatMap((d) => d.timelines).filter((t) => t.state === 'new' || t.state === 'changed').length;
+  const waiting = (data?.drafts || []).flatMap((d) => d.timelines).filter((t) => TODO.has(t.state)).length;
   const lost = (data?.drafts || []).flatMap((d) => d.timelines).some((t) => t.missing);
 
   async function run(names) {
@@ -41,23 +43,23 @@ export default function CapCutDrafts({ when }) {
               {plural(result.imported, 'project')} imported{result.updated ? `, ${result.updated} updated` : ''}{result.relinked ? `, ${plural(result.relinked, 'missing file')} found in another folder` : ''}{result.kept.length ? `. Left alone because you edited them here: ${result.kept.join(', ')}` : ''}{result.failed.length ? `. Could not read: ${result.failed.map((f) => f.name).join(', ')}` : ''}.
             </div>
           )}
-          <div className="rows">
+          <div className="cards">
             {drafts.map((d) => {
-              const one = d.timelines.length === 1 ? d.timelines[0] : null, todo = d.timelines.filter((t) => t.state === 'new' || t.state === 'changed').length;
+              const one = d.timelines.length === 1 ? d.timelines[0] : null, todo = d.timelines.filter((t) => TODO.has(t.state)).length;
+              const shown = d.timelines.find((t) => t.id === show[d.dir]?.id) || d.timelines.find((t) => t.file);
               return (
-                <div key={d.dir}>
-                  <div className="row-item cc">
-                    {d.cover ? <img src={api.media.url(d.cover)} alt="" loading="lazy" /> : <span className="cc-none" />}
-                    <div className="ri-main"><div className="ri-name">{d.name}</div><div className="dim small">{when(d.modified)}{one ? ` · ${STATE[one.state]}` : ` · ${d.timelines.length} timelines${todo ? `, ${todo} to import` : ''}`}{one?.missing ? ` · ${plural(one.missing, 'file')} missing` : ''}</div></div>
-                    <div className="ri-btns">
-                      {todo > 0 && <button disabled={Boolean(progress)} onClick={() => run([d.name])}>{d.timelines.some((t) => t.file) ? 'Update' : 'Import'}</button>}
-                      {one?.file && <button className="primary" onClick={() => openProject(one.file)}>Open</button>}
-                      {(!one || one.notes.length > 0) && <button aria-expanded={open === d.dir} onClick={() => setOpen(open === d.dir ? null : d.dir)}>{one ? 'Differences' : 'Timelines'}</button>}
-                    </div>
+                <div key={d.dir} className="card">
+                  <Watch key={shown?.file} path={shown?.file || null} auto={show[d.dir]?.n} name={one ? d.name : `${d.name}, ${shown?.name || ''}`} picture={d.cover ? api.media.url(d.cover) : null} label={one?.state === 'empty' ? 'Empty' : 'No picture yet'} onOpen={shown?.file ? () => openProject(shown.file) : null} />
+                  <div className="card-title" title={d.name}>{d.name}</div>
+                  <div className="dim small">{when(d.modified)}{one ? ` · ${STATE[one.state]}` : ` · ${d.timelines.length} timelines${todo ? `, ${todo} to import` : ''}`}{one?.missing ? ` · ${plural(one.missing, 'file')} missing` : ''}</div>
+                  <div className="row-btns">
+                    {one?.file && <button className="primary" onClick={() => openProject(one.file)}>Open</button>}
+                    {todo > 0 && <button disabled={Boolean(progress)} onClick={() => run([d.name])}>{d.timelines.some((t) => t.file) ? 'Update' : 'Import'}</button>}
+                    {(!one || one.notes.length > 0) && <button aria-expanded={open === d.dir} onClick={() => setOpen(open === d.dir ? null : d.dir)}>{one ? 'Differences' : 'Timelines'}</button>}
                   </div>
                   {open === d.dir && <div className="cc-more small">{d.timelines.map((t) => (
                     <div key={t.id}>
-                      {!one && <div className="row-btns"><span className="grow">{t.name} <span className="dim">· {STATE[t.state]}{t.missing ? ` · ${plural(t.missing, 'file')} missing` : ''}</span></span>{t.file && <button onClick={() => openProject(t.file)}>Open</button>}</div>}
+                      {!one && <><div>{t.name} <span className="dim">· {STATE[t.state]}{t.missing ? ` · ${plural(t.missing, 'file')} missing` : ''}</span></div>{t.file && <div className="row-btns"><button onClick={() => setShow({ ...show, [d.dir]: { id: t.id, n: (show[d.dir]?.n || 0) + 1 } })}>Play</button><button onClick={() => openProject(t.file)}>Open</button></div>}</>}
                       {t.notes.length > 0 && <details open={Boolean(one)}><summary className="dim">{plural(t.notes.length, 'difference')} from CapCut</summary><ul className="dim">{t.notes.map((n) => <li key={n}>{n}</li>)}</ul></details>}
                     </div>
                   ))}</div>}

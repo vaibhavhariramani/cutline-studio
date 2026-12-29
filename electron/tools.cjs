@@ -56,7 +56,7 @@ function run(args, { onProgress, signal } = {}) {
       if (m && onProgress) onProgress(Number(m[1]) / 1e6);
     });
     p.stderr.on('data', (d) => { err = (err + d).slice(-6000); });
-    if (signal) signal.addEventListener('abort', () => p.kill());
+    if (signal?.aborted) p.kill(); else signal?.addEventListener('abort', () => p.kill());
     p.on('error', reject);
     p.on('close', (code) => (code === 0 ? resolve() : reject(new Error(signal?.aborted ? 'cancelled' : `ffmpeg failed (${code}): ${err.trim().split('\n').slice(-6).join(' | ')}`))));
   });

@@ -29,6 +29,7 @@ export function EffectStack({ clip }) {
   const list = clip.effects || [];
   const add = (type) => {
     if (!type) return;
+    if (type === 'key' && list.some((e) => e.type === 'key')) { toast('This clip already has a green screen.'); return; }
     const e = newEffect(type, type === 'lut' ? { params: { lut: project.luts?.[0]?.id ?? null } } : {});
     commit(TL.updateClip(P(), clip.id, { effects: [...list, e] }));
   };
@@ -37,13 +38,13 @@ export function EffectStack({ clip }) {
       <h4>Effects {list.length > 0 && <span className="count-pill">{list.length}</span>}<span className="grow" />
         <select className="add-fx" value="" onChange={(e) => add(e.target.value)} title="Add an effect">
           <option value="">+ Add…</option>
-          {Object.entries(EFFECTS).map(([k, d]) => <option key={k} value={k}>{d.name}</option>)}
+          {Object.entries(EFFECTS).filter(([k]) => k !== 'key' || clip.mediaId).map(([k, d]) => <option key={k} value={k}>{d.name}</option>)}
         </select>
       </h4>
       {clip.kind === 'effect' && <p className="dim small">These effects change everything on the tracks below this one, for as long as the clip lasts.</p>}
       {!list.length && <p className="dim small">No effects. Add one here, or click a filter or effect in the library on the left.</p>}
       {list.map((e, i) => <EffectRow key={e.id} clip={clip} e={e} first={i === 0} last={i === list.length - 1} />)}
-      {list.length > 1 && <p className="dim small">Colour effects apply first, from the top; then the picture effects, from the top.</p>}
+      {list.length > 1 && <p className="dim small">Green screen applies first, then colour effects from the top, then the picture effects, from the top.</p>}
     </section>
   );
 }
@@ -54,6 +55,15 @@ function EffectRow({ clip, e, first, last }) {
   if (!def) return null;
   const up = (patch) => (p) => patchEffect(p, clip.id, e.id, patch);
   const on = e.on !== false;
+  // the screen's own colour, picked from the picture: the effect is off meanwhile, so the colour is there to pick
+  const pick = async (k) => {
+    const before = P();
+    preview(patchEffect(before, clip.id, e.id, { on: false }));
+    let color = null;
+    try { color = (await new window.EyeDropper().open()).sRGBHex; } catch { /* cancelled */ }
+    preview(before);
+    if (color) commit(patchEffect(before, clip.id, e.id, { on: true, params: { [k]: color } }));
+  };
   return (
     <div className={`fx-row${on ? '' : ' off'}`}>
       <div className="fx-head">
@@ -76,11 +86,11 @@ function EffectRow({ clip, e, first, last }) {
         <button className="tiny" disabled={last} title="Move down" onClick={() => commit(moveEffect(P(), clip.id, e.id, 1))}>▼</button>
         <button className="tiny" title="Remove" onClick={() => commit(removeEffect(P(), clip.id, e.id))}>✕</button>
       </div>
-      <label>Strength <Slide value={e.strength ?? 1} min={0} max={def.group === 'colour' ? 1 : 2} step={0.01} fmt={pct} apply={(p, v) => up({ strength: v ?? def.strength ?? 1 })(p)} /></label>
+      {def.group !== 'key' && <label>Strength <Slide value={e.strength ?? 1} min={0} max={def.group === 'colour' ? 1 : 2} step={0.01} fmt={pct} apply={(p, v) => up({ strength: v ?? def.strength ?? 1 })(p)} /></label>}
       {def.params.map((q) => {
         if (q.type === 'filter' || q.type === 'lut') return null;
         const v = e.params?.[q.k] ?? q.def;
-        if (q.type === 'color') return <label key={q.k}>Colour <input type="color" value={v} onChange={(ev) => commit(up({ params: { [q.k]: ev.target.value } })(P()))} /></label>;
+        if (q.type === 'color') return <label key={q.k}>{q.label || 'Colour'} <span className="row-btns"><input type="color" value={v} onChange={(ev) => commit(up({ params: { [q.k]: ev.target.value } })(P()))} />{e.type === 'key' && window.EyeDropper && <button className="tiny" onClick={() => pick(q.k)}>Pick from picture</button>}</span></label>;
         if (q.type === 'select') return <label key={q.k}>{q.label} <select value={v} onChange={(ev) => commit(up({ params: { [q.k]: ev.target.value } })(P()))}>{q.options.map(([o, n]) => <option key={o} value={o}>{n}</option>)}</select></label>;
         return <label key={q.k}>{q.label} <Slide value={v} min={q.min} max={q.max} step={q.step} fmt={(x) => (q.min < 0 ? num(x) : `${Number(x.toFixed(2))}${q.unit ? ` ${q.unit}` : ''}`)} apply={(p, x) => up({ params: { [q.k]: x ?? q.def } })(p)} /></label>;
       })}

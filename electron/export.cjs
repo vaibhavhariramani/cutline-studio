@@ -11,6 +11,7 @@
 // frames, the same formulas the preview uses.
 const path = require('node:path');
 const fs = require('node:fs');
+const os = require('node:os');
 const { spawnSync } = require('node:child_process');
 const { ffmpeg, run } = require('./tools.cjs');
 
@@ -103,6 +104,20 @@ function fxChain(fx, k, { enable, alpha } = {}) {
   return out;
 }
 
+// green screen (keyOf in effects.js) as ffmpeg filters, the same sums as the preview. The key colour is compared in
+// full-range BT.601 numbers whatever the file uses. keep: the picture has see-through parts of its own to keep.
+function keyFilter(key, { keep } = {}) {
+  if (!key) return '';
+  const byte = (x) => Math.max(0, Math.min(255, Math.round(x))).toString(16).padStart(2, '0'), num = (x) => Math.max(0.00001, Math.min(1, x)).toFixed(5);
+  let f = key.mode === 'hue'
+    ? `scale=out_color_matrix=bt601:out_range=full,format=yuva444p,chromakey=color=0x80${byte(key.uv[0] * 255 + 128)}${byte(key.uv[1] * 255 + 128)}:similarity=${num(key.sim)}:blend=${num(key.blend)}:yuv=1,scale=in_color_matrix=bt601:in_range=full,format=rgba`
+    : `colorkey=color=0x${key.rgb.map((x) => byte(x * 255)).join('')}:similarity=${num(key.sim)}:blend=${num(key.blend)},format=rgba`;
+  if (key.spill > 0) f += `,despill=type=${key.spillOf}:mix=0.5:expand=0:${key.spillOf}=${n4(-key.spill)}`;
+  if (!keep) return `format=rgba,${f}`;
+  const i = lbl++;
+  return `format=rgba,split[ky${i}a][ky${i}b];[ky${i}a]alphaextract[ky${i}c];[ky${i}b]${f},split[ky${i}d][ky${i}e];[ky${i}d]alphaextract[ky${i}f];[ky${i}c][ky${i}f]blend=all_mode=multiply[ky${i}g];[ky${i}e][ky${i}g]alphamerge`;
+}
+
 async function exportProject({ project, textImages, lutFiles = {}, plan = {}, captions = null, out, opts = {}, onProgress, signal }) {
   warned.clear();
   lbl = 0; ops = 0;
@@ -119,7 +134,8 @@ async function exportProject({ project, textImages, lutFiles = {}, plan = {}, ca
   const totalFrames = Math.round((B0 - A0) * fps);
   const report = (stage, f) => onProgress?.({ stage, fraction: Math.max(0, Math.min(1, f)) });
   const enc = encoderArgs(opts.quality);
-  const fxOf = plan.fx || {};
+  const fxOf = plan.fx || {}, keyOf = plan.key || {};
+  const pictureOf = (m) => opts.source?.(m) || m.path; // a quick preview reads the small copies
   const windows = (plan.windows || []).map((w) => ({ ...w, a: w.aId ? clips.get(w.aId) : null, b: clips.get(w.bId) })).filter((w) => w.b && tracks.get(w.trackId) && !tracks.get(w.trackId).hidden);
 
   const drawable = (c) => {
@@ -143,24 +159,45 @@ async function exportProject({ project, textImages, lutFiles = {}, plan = {}, ca
     });
     const audio = path.join(work, 'audio.m4a');
     const parts = [];
-    audioClips.forEach((c, i) => {
-      const m = media.get(c.mediaId), sp = c.speed || 1;
+    const partFor = (c, i, src, from) => { // src holds the file's sound from `from` seconds on
+      const sp = c.speed || 1;
       const s = Math.max(A0, c.start), e = Math.min(B0, c.start + clipDur(c));
-      const inn = c.in + (s - c.start) * sp, outt = c.in + (e - c.start) * sp;
+      const inn = c.in + (s - c.start) * sp - from, outt = c.in + (e - c.start) * sp - from;
       const tempo = [];
       for (let r = sp; r > 0 && Math.abs(r - 1) > 1e-3;) { const step = Math.max(0.5, Math.min(2, r)); tempo.push(`atempo=${n4(step)}`); r /= step; }
       const fades = [c.fadeIn > 0 && s === c.start ? `afade=t=in:d=${n4(c.fadeIn)}` : '', c.fadeOut > 0 && e === c.start + clipDur(c) ? `afade=t=out:st=${n4(Math.max(0, e - s - c.fadeOut))}:d=${n4(c.fadeOut)}` : ''].filter(Boolean);
       const delay = Math.round((s - A0) * 1000);
-      parts.push(`amovie=${escPath(m.path)}:seek_point=${n4(Math.max(0, inn - 2))},atrim=start=${n4(inn)}:end=${n4(outt)},asetpts=PTS-STARTPTS,aformat=sample_rates=48000:channel_layouts=stereo${tempo.length ? ',' + tempo.join(',') : ''},volume=${n4(c.volume ?? 1)}${fades.length ? ',' + fades.join(',') : ''},adelay=${delay}|${delay}[a${i}]`);
-    });
+      return (`amovie=${escPath(src)}:seek_point=${n4(Math.max(0, inn - 2))},atrim=start=${n4(inn)}:end=${n4(outt)},asetpts=PTS-STARTPTS,aformat=sample_rates=48000:channel_layouts=stereo${tempo.length ? ',' + tempo.join(',') : ''},volume=${n4(c.volume ?? 1)}${fades.length ? ',' + fades.join(',') : ''},adelay=${delay}|${delay}[a${i}]`);
+    };
+    audioClips.forEach((c, i) => parts.push(partFor(c, i, media.get(c.mediaId).path, 0)));
     const dur = B0 - A0;
-    let graph;
-    if (parts.length) graph = parts.join(';\n') + `;\n${audioClips.map((_, i) => `[a${i}]`).join('')}amix=inputs=${parts.length}:normalize=0:duration=longest,apad=whole_dur=${n4(dur)},atrim=0:${n4(dur)}[aout]`;
-    else graph = `anullsrc=r=48000:cl=stereo,atrim=0:${n4(dur)}[aout]`;
-    fs.writeFileSync(path.join(work, 'audio.graph'), graph);
+    const mixWav = path.join(work, 'mix.wav'), graphFile = path.join(work, 'audio.graph');
     // mix once to a lossless file, then (optionally) two-pass loudness normalisation, then AAC
-    const mixWav = path.join(work, 'mix.wav');
-    await run(['-filter_complex_script', path.join(work, 'audio.graph'), '-map', '[aout]', '-c:a', 'pcm_s24le', '-ar', '48000', mixWav], { signal, onProgress: (sec) => report('Mixing sound', sec / dur) });
+    const mix = () => {
+      const on = parts.flatMap((p, i) => (p ? [i] : []));
+      fs.writeFileSync(graphFile, on.length ? on.map((i) => parts[i]).join(';\n') + `;\n${on.map((i) => `[a${i}]`).join('')}amix=inputs=${on.length}:normalize=0:duration=longest,apad=whole_dur=${n4(dur)},atrim=0:${n4(dur)}[aout]` : `anullsrc=r=48000:cl=stereo,atrim=0:${n4(dur)}[aout]`);
+      return run(['-filter_complex_script', graphFile, '-map', '[aout]', '-c:a', 'pcm_s24le', '-ar', '48000', mixWav], { signal, onProgress: (sec) => report('Mixing sound', sec / dur) });
+    };
+    try { await mix(); } catch (err) {
+      if (signal?.aborted) throw err;
+      // One damaged sound file stops the whole mix. ffmpeg's ordinary reader steps over the damaged parts, so each
+      // clip that cannot be read is copied to a clean file first, or left out when nothing in it can be read.
+      let mended = 0;
+      for (const [i, c] of audioClips.entries()) {
+        const one = path.join(work, 'one.graph'), m = media.get(c.mediaId);
+        fs.writeFileSync(one, parts[i]);
+        try { await run(['-filter_complex_script', one, '-map', `[a${i}]`, '-f', 'null', '-'], { signal }); continue; } catch (e) { if (signal?.aborted) throw e; }
+        const wav = path.join(work, `sound${i}.wav`), from = Math.max(0, c.in - 1);
+        mended++;
+        try {
+          await run(['-ss', n4(from), '-t', n4(c.out - from + 1), '-i', m.path, '-vn', '-ac', '2', '-ar', '48000', wav], { signal });
+          if (!(fs.statSync(wav).size > 1000)) throw new Error('no sound in it');
+          parts[i] = partFor(c, i, wav, from);
+        } catch (e) { if (signal?.aborted) throw e; parts[i] = null; warnOnce(`The sound of "${path.basename(m.path)}" could not be read and was left out.`); }
+      }
+      if (!mended) throw err;
+      await mix();
+    }
     let af = 'alimiter=limit=0.95:level=disabled';
     if (opts.normalize) {
       const r = spawnSync(ffmpeg, ['-hide_banner', '-nostats', '-i', mixWav, '-af', 'loudnorm=I=-14:TP=-1.5:LRA=11:print_format=json', '-f', 'null', '-'], { encoding: 'utf8', windowsHide: true, maxBuffer: 1 << 26 });
@@ -200,7 +237,7 @@ async function exportProject({ project, textImages, lutFiles = {}, plan = {}, ca
     }
 
     // ── picture, chunk by chunk; a chunk never ends inside a transition ──
-    const CHUNK = Math.max(30, Math.round(fps * 10));
+    const CHUNK = Math.max(30, Math.round(fps * (opts.draft ? 4 : 10)));
     const chunks = [];
     for (let f = 0; f < totalFrames;) {
       let g = Math.min(totalFrames, f + CHUNK);
@@ -208,9 +245,11 @@ async function exportProject({ project, textImages, lutFiles = {}, plan = {}, ca
       chunks.push([f, g]);
       f = g;
     }
-    const list = [];
-    for (let ci = 0; ci < chunks.length; ci++) {
-      if (signal?.aborted) throw new Error('cancelled');
+    const list = [], doneIn = new Array(chunks.length).fill(0);
+    // a quick small video is made in several pieces at once; a full export one after the other, to keep memory in bounds
+    const stop = new AbortController(), halt = () => stop.abort();
+    if (signal?.aborted) halt(); else signal?.addEventListener('abort', halt, { once: true });
+    const renderChunk = async (ci) => {
       const [fa, fb] = chunks[ci];
       const A = A0 + fa / fps, B = A0 + fb / fps, n = fb - fa;
       const args = ['-f', 'lavfi', '-i', `color=c=${(S.background || '#000000').replace('#', '0x')}:s=${W}x${H}:r=${fps}:d=${n4((n + 2) / fps)}`];
@@ -233,31 +272,35 @@ async function exportProject({ project, textImages, lutFiles = {}, plan = {}, ca
         }
         const still = c.kind === 'text' || m?.kind === 'image';
         const mirror = (c.flip?.h ? ',hflip' : '') + (c.flip?.v ? ',vflip' : '');
-        let pre = 0, post = 0;
+        let pre = 0, post = 0, sparse = false;
         if (!still) {
           const maxT = Math.max(0.05, (m.duration || 0) - 0.05);
           const srcS = c.in + (s - c.start) * sp, srcE = c.in + (e - c.start) * sp;
           pre = Math.max(0, -srcS) / sp;
           post = Math.max(0, srcE - maxT) / sp;
           const ss = Math.min(Math.max(0, srcS), Math.max(0, maxT - 0.2));
-          args.push('-ss', n4(ss), '-t', n4(Math.max(0.25, Math.min(srcE, maxT) - ss + 0.2)), '-i', m.path);
+          // for a quick small video: a much sped up clip shows a frame every second or more of its file, so its key frames are enough
+          sparse = Boolean(opts.draft) && sp / fps >= 0.9;
+          args.push(...(opts.draft ? ['-skip_loop_filter', 'all'] : []), ...(sparse ? ['-skip_frame', 'nokey'] : []), '-ss', n4(ss), '-t', n4(Math.max(0.25, Math.min(srcE, maxT) - ss + 0.2)), '-i', pictureOf(m));
         }
         const idx = inputs++;
         const fx = fxOf[c.id] || [];
-        const lut = lutFiles[c.id] ? `lut3d=file=${escPath(lutFiles[c.id])}:interp=trilinear` : '';
+        const lut = lutFiles[c.id] ? `lut3d=file=${escPath(lutFiles[c.id])}:interp=trilinear` : '', key = keyFilter(keyOf[c.id], { keep: still || m?.alpha });
         let f;
         // scale down first: converting a 4K frame to RGBA before shrinking it costs more than everything else.
         // a still (text or image) is decoded and scaled once, then repeated; looping the file instead re-decodes it every frame
         if (still) {
-          f = `[${idx}:v]scale=${even(fw)}:${even(fh)}:flags=bicubic,format=rgba${mirror}${lut ? ',' + lut : ''},loop=loop=${Math.ceil((e - s) * fps) + 2}:size=1:start=0,setpts=N/${fps}/TB`;
+          f = `[${idx}:v]scale=${even(fw)}:${even(fh)}:flags=bicubic,format=rgba${mirror}${key ? ',' + key : ''}${lut ? ',' + lut : ''},loop=loop=${Math.ceil((e - s) * fps) + 2}:size=1:start=0,setpts=N/${fps}/TB`;
           const fc = fxChain(fx, k, { alpha: true });
           if (fc.length) f += ',' + fc.join(',') + ',format=rgba';
         } else {
           f = `[${idx}:v]setpts=(PTS-STARTPTS)/${n4(sp)},fps=${fps}`;
+          if (sparse) post += 1; // its last key frame can be well before its end
           if (pre > 0 || post > 0) f += `,tpad=start_mode=clone:start_duration=${n4(pre)}:stop_mode=clone:stop_duration=${n4(post + 0.2)}`;
-          f += `,scale=${even(fw)}:${even(fh)}:flags=bicubic${mirror}`;
+          f += `,scale=${even(fw)}:${even(fh)}:flags=${opts.draft ? 'fast_bilinear' : 'bicubic'}${mirror}`;
+          if (key) f += ',' + key;
           if (lut) f += ',' + lut;
-          const fc = fxChain(fx, k, { alpha: m.alpha });
+          const fc = fxChain(fx, k, { alpha: m.alpha || Boolean(key) });
           if (fc.length) f += ',' + fc.join(',');
           f += ',format=rgba';
         }
@@ -350,10 +393,19 @@ async function exportProject({ project, textImages, lutFiles = {}, plan = {}, ca
       fs.writeFileSync(gf, g);
       if (opts.keepTemp) fs.writeFileSync(gf + '.args.json', JSON.stringify([...args, '-filter_complex_script', gf, '-map', '[vout]', '-an', '-frames:v', String(n), ...enc, '-pix_fmt', 'yuv420p', cf]));
       await run([...args, '-filter_complex_script', gf, '-map', '[vout]', '-an', '-frames:v', String(n), ...enc, '-pix_fmt', 'yuv420p', '-r', String(fps), '-video_track_timescale', String(Math.round(fps * 1000)), cf], {
-        signal, onProgress: (sec) => report(`Rendering ${ci + 1}/${chunks.length}`, (fa + sec * fps) / totalFrames),
+        signal: stop.signal, onProgress: (sec) => { doneIn[ci] = Math.min(n, sec * fps); report(`Rendering ${ci + 1}/${chunks.length}`, doneIn.reduce((x, y) => x + y, 0) / totalFrames); },
       });
-      list.push(cf);
-    }
+      doneIn[ci] = n;
+      list[ci] = cf;
+    };
+    let nextChunk = 0, failed = null;
+    const lane = async () => {
+      while (nextChunk < chunks.length && !failed) {
+        try { if (stop.signal.aborted) throw new Error('cancelled'); await renderChunk(nextChunk++); } catch (e) { failed ??= e; halt(); }
+      }
+    };
+    await Promise.all(Array.from({ length: opts.draft ? Math.max(1, Math.min(4, Math.floor(os.cpus().length / 4))) : 1 }, lane)).finally(() => signal?.removeEventListener('abort', halt));
+    if (failed) throw signal?.aborted ? new Error('cancelled') : failed;
     report('Joining', 1);
     const lf = path.join(work, 'list.txt');
     fs.writeFileSync(lf, list.map((f) => `file '${f.replace(/\\/g, '/').replace(/'/g, "'\\''")}'`).join('\n'));
@@ -366,4 +418,4 @@ async function exportProject({ project, textImages, lutFiles = {}, plan = {}, ca
 const warned = new Set();
 const warnOnce = (w) => warned.add(w);
 
-module.exports = { exportProject, expr, opacityFilter, fxChain, escPath, encoderArgs };
+module.exports = { exportProject, keyFilter, expr, opacityFilter, fxChain, escPath, encoderArgs };

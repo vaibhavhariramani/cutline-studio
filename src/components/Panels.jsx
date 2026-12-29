@@ -183,8 +183,8 @@ function FiltersTab() {
   );
 }
 
-const FX_ICON = { adjust: 'filters', wash: 'sparkle', blur: 'dot', motionblur: 'forward', rgbsplit: 'media', vignette: 'focus', grain: 'grip', sharpen: 'key', glow: 'sparkle' };
-const FX_HELP = { adjust: 'Exposure, contrast, colour', wash: 'Tint everything one colour (flashes, fades)', blur: 'Soft focus', motionblur: 'Speed smear in one direction', rgbsplit: 'Colour-fringe glitch', vignette: 'Darker corners', grain: 'Film noise', sharpen: 'Crisper detail', glow: 'Soft bloom on bright parts' };
+const FX_ICON = { key: 'image', adjust: 'filters', wash: 'sparkle', blur: 'dot', motionblur: 'forward', rgbsplit: 'media', vignette: 'focus', grain: 'grip', sharpen: 'key', glow: 'sparkle' };
+const FX_HELP = { key: 'Makes a green, blue or other plain background see-through', adjust: 'Exposure, contrast, colour', wash: 'Tint everything one colour (flashes, fades)', blur: 'Soft focus', motionblur: 'Speed smear in one direction', rgbsplit: 'Colour-fringe glitch', vignette: 'Darker corners', grain: 'Film noise', sharpen: 'Crisper detail', glow: 'Soft bloom on bright parts' };
 function EffectsTab() {
   const sel = editor.use((s) => s.selection);
   const project = editor.use((s) => s.project);
@@ -198,7 +198,7 @@ function EffectsTab() {
           <div key={k} className="fx-item" draggable onDragStart={fxDrag({ kind: 'effect', id: k })} onClick={() => apply({ kind: 'effect', id: k })} title="Click to add · drag onto a clip or the timeline">
             <span className="fx-ico"><Icon name={FX_ICON[k] || 'effects'} size={17} /></span>
             <span className="fx-txt"><b>{d.name}</b><span className="dim small">{FX_HELP[k]}</span></span>
-            <IconButton icon="copy" size={14} title="Add as an effect clip at the playhead" onClick={(e) => { e.stopPropagation(); apply({ kind: 'effect', id: k }, true); }} />
+            {k !== 'key' && <IconButton icon="copy" size={14} title="Add as an effect clip at the playhead" onClick={(e) => { e.stopPropagation(); apply({ kind: 'effect', id: k }, true); }} />}
           </div>
         ))}
       </div>

@@ -5,7 +5,13 @@ and versions follow [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
-## [0.5.0]
+## [0.6.0]
+
+- **Green screen.** A new effect makes a green, blue or other plain background see-through, with the colour picked from the picture. The preview and the export do the same sums. It comes across from CapCut and goes back to it.
+- **Play from Home.** Every project's picture has a play button that plays it in place, without opening it. The first time takes a moment while a small video is made; after that it starts at once until the project changes.
+- **Fix:** one damaged sound file stopped a whole export. Its readable parts are now used, or it is left out with a note.
+
+## [0.5.0] - 2026-12-29
 
 - **Bring your CapCut projects in.** The Home page has a new *CapCut projects* tab that lists the drafts CapCut keeps on this computer and turns each timeline into a Cutline project: clips, cuts, speeds, positions, zooms, text, captions, sound and the transitions Cutline has. CapCut's own files are only read.
 - Importing again brings in what changed in CapCut and leaves alone any project you have edited in Cutline since.
@@ -72,7 +78,8 @@ and versions follow [Semantic Versioning](https://semver.org/).
 
 - First version: timeline, keyframes, effects, transitions, assistant and MP4 export.
 
-[Unreleased]: https://github.com/vaibhavhariramani/cutline-studio/compare/v0.5.0...HEAD
+[Unreleased]: https://github.com/vaibhavhariramani/cutline-studio/compare/v0.6.0...HEAD
+[0.6.0]: https://github.com/vaibhavhariramani/cutline-studio/compare/v0.5.0...v0.6.0
 [0.5.0]: https://github.com/vaibhavhariramani/cutline-studio/compare/v0.4.0...v0.5.0
 [0.4.0]: https://github.com/vaibhavhariramani/cutline-studio/compare/v0.3.0...v0.4.0
 [0.3.0]: https://github.com/vaibhavhariramani/cutline-studio/releases/tag/v0.3.0

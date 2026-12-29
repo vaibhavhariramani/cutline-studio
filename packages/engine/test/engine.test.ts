@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import * as TL from '../src';
+const { keyOf, keyAlpha, newEffect } = TL as any;
 
 const clip = (o: Partial<TL.Clip> & { id: string; trackId: string; start: number; in: number; out: number }): TL.Clip => ({
   kind: 'video', speed: 1, volume: 1, opacity: 1, transform: { x: 0, y: 0, scale: 1, rotation: 0 }, keyframes: {}, fadeIn: 0, fadeOut: 0, ...o,
@@ -155,5 +156,25 @@ describe('caption clips', () => {
   it('never puts a transition on a caption clip', () => {
     const { clip: c, project } = TL.addCaptionClip(TL.newProject(), words);
     expect(TL.transitionWindow(project, { ...c, transition: { type: 'fade', duration: 1 } })).toBeNull();
+  });
+});
+
+describe('green screen', () => {
+  const key = (params: any) => keyOf([newEffect('key', { params })])!;
+  it('removes the screen in light and shade, and keeps skin, white, black and grey', () => {
+    for (const amount of [0.2, 0.4, 1]) {
+      const k = key({ color: '#10ff09', amount });
+      expect(keyAlpha(k, [0.06, 1, 0.04])).toBe(0);
+      for (const c of [[0.8, 0.6, 0.5], [0.45, 0.3, 0.22], [1, 1, 1], [0, 0, 0], [0.5, 0.5, 0.5]]) expect(keyAlpha(k, c)).toBe(1);
+    }
+    expect(keyAlpha(key({ color: '#10ff09', amount: 0.6 }), [0.1, 0.75, 0.1])).toBe(0);
+  });
+  it('removes black by brightness, and does nothing when it is off', () => {
+    const k = key({ color: '#000000', amount: 0.2 });
+    expect(k.mode).toBe('rgb');
+    expect(keyAlpha(k, [0.03, 0.03, 0.03])).toBe(0);
+    expect(keyAlpha(k, [0.6, 0.5, 0.4])).toBe(1);
+    expect(keyOf([newEffect('key', { on: false })])).toBe(null);
+    expect(keyOf([newEffect('blur')])).toBe(null);
   });
 });

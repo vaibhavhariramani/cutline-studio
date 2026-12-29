@@ -4,7 +4,7 @@ import * as TL from '@cutline/engine';
 import { renderText, loadTextFonts } from './lib/textRender.js';
 import { pause } from './playback.js';
 import { snapshot } from './components/Preview.jsx';
-import { newEffect, effectLabel, transitionById, toCube, colourKey, pictureFx, WHIP_SIGMA } from '@cutline/engine';
+import { newEffect, effectLabel, transitionById, toCube, colourKey, pictureFx, keyOf, WHIP_SIGMA } from '@cutline/engine';
 import { lutTable } from './lib/luts.js';
 import { convertScript, parseTranscriptJson, applyAutoEmojis } from '@captioner/core';
 import { motionTemplate } from './lib/motionTemplates.js';
@@ -310,11 +310,12 @@ export function addEffect(type, { clipIds, params, strength, asLayer, start, dur
   const ids = clipIds ?? (editor.get().selection ? [editor.get().selection] : []);
   const targets = ids.map((id) => p.clips.find((c) => c.id === id)).filter((c) => c && c.kind !== 'audio');
   const make = () => newEffect(type, { strength, params });
+  if (type === 'key' && (asLayer || !targets.some((c) => c.mediaId))) throw new Error('Green screen works on a video or picture clip: select one first.');
   if (asLayer || !targets.length) { const c = addEffectClip({ start, duration, trackId, effects: [make()] }); return { layer: c }; }
   let next = p;
-  for (const c of targets) {
+  for (const c of type === 'key' ? targets.filter((x) => x.mediaId) : targets) {
     const list = [...(c.effects || [])], e = make();
-    const i = type === 'filter' ? list.findIndex((x) => x.type === 'filter') : -1;
+    const i = type === 'filter' || type === 'key' ? list.findIndex((x) => x.type === type) : -1; // a clip has one of these
     if (i >= 0) list[i] = { ...e, id: list[i].id, strength: list[i].strength }; else list.push(e);
     next = TL.updateClip(next, c.id, { effects: list });
   }
@@ -392,9 +393,9 @@ export function exportPlan(project) {
     const def = transitionById(w.type) || transitionById('fade');
     return { trackId: w.trackId, aId: w.a?.id || null, bId: w.b.id, t0: w.t0, t1: w.t1, type: w.type, name: def.name, xf: def.xf, whip: def.whip ? (WHIP_SIGMA * short) / 1080 : 0 };
   });
-  const fx = {};
-  for (const c of project.clips) { const f = pictureFx(c.effects); if (f.length) fx[c.id] = f; }
-  return { windows, fx };
+  const fx = {}, key = {};
+  for (const c of project.clips) { const f = pictureFx(c.effects); if (f.length) fx[c.id] = f; const k = c.kind !== 'effect' && keyOf(c.effects); if (k) key[c.id] = k; }
+  return { windows, fx, key };
 }
 // something from the library (a filter, LUT, effect or transition) dropped or clicked:
 // onto a clip (the selected one by default), or as an effect clip at a time

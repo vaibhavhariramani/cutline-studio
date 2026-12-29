@@ -6,6 +6,7 @@ import { editor, toast } from '../store.js';
 import { newProject, openProject, importPipeline, setProject, openHyperframes } from '../actions.js';
 import { short } from '../lib/format.js';
 import Icon, { IconButton } from './Icon.jsx';
+import Watch from './Watch.jsx';
 import CapCutDrafts from './CapCutDrafts.jsx';
 
 const api = window.cutline;
@@ -30,7 +31,7 @@ export default function Home({ openSettings, settings }) {
   const [recent, setRecent] = useState(null);
   const [scan, setScan] = useState(null);
   const [progress, setProgress] = useState(null);
-  const [filter, setFilter] = useState('');
+  const [filter, setFilter] = useState(''), [watching, setWatching] = useState(null);
   const [tab, setTab] = useState(() => editor.get().homeTab || 'recent');
   useEffect(() => { editor.set({ homeTab: null }); return api.on('menu', (m) => { if (m === 'import-capcut') setTab('capcut'); }); }, []);
 
@@ -83,7 +84,7 @@ export default function Home({ openSettings, settings }) {
               <div className="cards">
                 {recent.map((r) => (
                   <div key={r.path} className={`card${r.missing ? ' missing' : ''}`}>
-                    <div className="thumb" onClick={() => !r.missing && openProject(r.path)}>{r.thumb ? <img src={`${api.media.url(r.thumb)}?v=${Math.round(r.thumbAt)}`} alt="" /> : <span>{r.missing ? 'Missing' : 'No preview yet'}</span>}</div>
+                    <Watch path={r.missing || settings?.demo ? null : r.path} name={r.name} ratio={r.size ? r.size.replace('×', ' / ') : '9 / 16'} picture={r.thumb ? `${api.media.url(r.thumb)}?v=${Math.round(r.thumbAt)}` : null} label={r.missing ? 'Missing' : 'No picture yet'} onOpen={r.missing ? null : () => openProject(r.path)} />
                     <div className="card-title" title={r.path}>{r.name}</div>
                     <div className="dim small path-line" title={r.path}>{r.path}</div>
                     <div className="small">{r.missing ? 'File not found' : `${when(r.modified)} · ${r.clips} clips · ${short(r.duration || 0)} · ${r.size}`}</div>
@@ -120,19 +121,22 @@ export default function Home({ openSettings, settings }) {
                     {list.map((x) => {
                       const existing = x.type === 'pipeline' && cutlineIn(x.path);
                       return (
-                        <div key={x.type + x.path} className={`row-item${x.exists === false ? ' missing' : ''}`}>
+                        <div key={x.type + x.path}><div className={`row-item${x.exists === false ? ' missing' : ''}`}>
                           <div className="ri-main">
                             <div className="ri-name">{x.name}</div>
                             <div className="dim small path-line" title={x.path}>{x.path}</div>
                           </div>
                           <div className="ri-meta small dim">{when(x.modified)}{x.sessions ? ` · ${x.sessions} session${x.sessions > 1 ? 's' : ''}` : ''}{x.exists === false ? ' · folder gone' : ''}</div>
                           <div className="ri-btns">
+                            {x.type === 'cutline' && <button aria-expanded={watching === x.path} onClick={() => setWatching(watching === x.path ? null : x.path)}>{watching === x.path ? 'Close' : 'Play'}</button>}
                             {x.type === 'cutline' && <button className="primary" onClick={() => openProject(x.path)}>Open</button>}
                             {x.type === 'pipeline' && (existing ? <button className="primary" onClick={() => openProject(existing.path)}>Open</button> : <button className="primary" onClick={() => importFolder(x.path)}>Import</button>)}
                             {x.type === 'hyperframes' && <button className="primary" onClick={() => openHyperframes(x.path)} title="Opens the project's rendered video in the editor">Open in editor</button>}
                             {x.type === 'pipeline' && existing && <button onClick={() => importFolder(x.path)} title="Make a fresh timeline from the pipeline's files">Import again</button>}
                             {x.exists !== false && <button onClick={() => (x.type === 'cutline' ? api.shell.reveal(x.path) : api.shell.open(x.path))}>{x.type === 'cutline' ? 'Show in folder' : 'Open folder'}</button>}
                           </div>
+                        </div>
+                        {watching === x.path && <div className="row-watch"><Watch path={x.path} name={x.name} auto onOpen={() => openProject(x.path)} /></div>}
                         </div>
                       );
                     })}

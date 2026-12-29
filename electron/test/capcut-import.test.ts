@@ -83,6 +83,16 @@ describe('a CapCut draft as a project', () => {
     expect(c).toMatchObject({ start: 3, in: 6, out: 10, speed: 2, transform: { x: 480, y: 0, scale: 0.5 } });
   });
 
+  it('brings green screen across, and back to CapCut the same', () => {
+    const chroma = { id: 'k', type: 'chroma', color: '#10ff09ff', intensity_value: 0.65, edge_smooth_value: 0, spill_value: 0 };
+    const { project, notes } = convertDraft(draft([{ type: 'video', segments: [seg('a', 0, 2, { extra_material_refs: ['k'] })] }], { videos: [vid('a')], chromas: [chroma] }), { name: 'x', resolve: (p: string) => p });
+    expect(project.clips[0].effects).toMatchObject([{ type: 'key', params: { color: '#10ff09', amount: 0.7, smooth: 0.2, spill: 0 } }]);
+    expect(notes.join()).not.toContain('chroma');
+    const media = Object.fromEntries(project.clips.map((c: any) => [c.id, { ...project.media[0], inOffset: 0 }]));
+    const back = buildDraft({ project, media, version: { version: 1, new_version: '1' }, name: 'x', textScale: 1, chromaPath: 'C:/x/Chroma2' });
+    expect(back.materials.chromas).toMatchObject([{ color: '#10ff09ff', intensity_value: 0.7, path: 'C:/x/Chroma2' }]);
+    expect(back.draft.tracks[0].segments[0].extra_material_refs).toContain(back.materials.chromas[0].id);
+  });
   it('reads muted tracks, mirrored clips and colour', () => {
     const r = convertDraft(draft([{ type: 'video', attribute: 1, segments: [seg('a', 0, 2, { extra_material_refs: ['e'], clip: { scale: { x: 1, y: 1 }, transform: { x: 0, y: 0 }, flip: { horizontal: true }, alpha: 0.5 } })] }], { videos: [vid('a')], effects: [{ id: 'e', type: 'saturation', value: 0.3 }] }));
     expect(r.project.tracks[0].muted).toBe(true);
