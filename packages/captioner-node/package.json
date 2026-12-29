@@ -14,7 +14,7 @@
     "@expo-google-fonts/noto-sans-devanagari": "^0.4.1",
     "@expo-google-fonts/playfair-display": "^0.4.2",
     "@expo-google-fonts/poppins": "^0.4.1",
-    "@napi-rs/canvas": "^0.1.65",
+    "@napi-rs/canvas": "^1.2.1",
     "express": "^4.21.0",
     "ffmpeg-static": "^5.2.0",
     "ffprobe-static": "^3.1.0",
