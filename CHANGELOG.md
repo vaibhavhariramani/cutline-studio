@@ -5,11 +5,14 @@ and versions follow [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
-## [0.5.0]
+## [0.6.0]
 
-- **Bring your CapCut projects in.** The Home page has a new *CapCut projects* tab that lists the drafts CapCut keeps on this computer and turns each timeline into a Cutline project: clips, cuts, speeds, positions, zooms, text, captions, sound and the transitions Cutline has. CapCut's own files are only read.
 - **Green screen.** A new effect makes a green, blue or other plain background see-through, with the colour picked from the picture. The preview and the export do the same sums. It comes across from CapCut and goes back to it.
 - **Play from Home.** Every project's picture has a play button that plays it in place, without opening it. The first time takes a moment while a small video is made; after that it starts at once until the project changes.
+
+## [0.5.0] - 2026-12-29
+
+- **Bring your CapCut projects in.** The Home page has a new *CapCut projects* tab that lists the drafts CapCut keeps on this computer and turns each timeline into a Cutline project: clips, cuts, speeds, positions, zooms, text, captions, sound and the transitions Cutline has. CapCut's own files are only read.
 - Importing again brings in what changed in CapCut and leaves alone any project you have edited in Cutline since.
 - Compound clips are opened up into their parts, and footage that moved to another drive is looked for by its folder and name.
 - Footage that was sorted into other folders is found by its name, folder and length, and importing again looks for what was missing.
