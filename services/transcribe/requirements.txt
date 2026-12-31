@@ -1,7 +1,7 @@
 faster-whisper>=1.1
 fastapi>=0.110
 uvicorn>=0.29
-python-multipart>=0.0.9
+python-multipart>=0.0.37
 # GPU on Windows/Linux (optional):
 # nvidia-cublas-cu12
 # nvidia-cudnn-cu12==9.*
