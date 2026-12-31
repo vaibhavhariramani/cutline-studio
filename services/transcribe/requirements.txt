@@ -1,4 +1,4 @@
-faster-whisper>=1.1
+faster-whisper>=1.2.1
 fastapi>=0.110
 uvicorn>=0.29
 python-multipart>=0.0.9
